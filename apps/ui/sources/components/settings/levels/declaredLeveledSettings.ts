@@ -55,7 +55,7 @@ export function declaredLeveledSettings(groups: readonly PluginProjectionEditabl
                 owner, title, ...(subtitle ? { description: subtitle } : {}), descriptor,
                 options: offered.flatMap(value => {
                     const read = descriptor.read(value);
-                    return read.ok ? [{ id: JSON.stringify(read.value), value: read.value }] : [];
+                    return read?.ok ? [{ id: JSON.stringify(read.value), value: read.value }] : [];
                 }),
                 words: { field: words, short: words },
                 pluginId: group.pluginId, target: group.target, field,

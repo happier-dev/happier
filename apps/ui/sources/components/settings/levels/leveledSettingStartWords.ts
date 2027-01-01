@@ -1,4 +1,5 @@
 import { LEVELED_SETTINGS_V1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { parsePluginSettingsFieldQualifiedId } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readLeveledSettingStartRefusalV1, type LeveledSettingStartRefusalV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
@@ -6,7 +7,7 @@ import type { WorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/work
 import { t } from '@/text';
 
 import { describeLeveledSettingPlace } from './leveledSettingWords';
-import { OFFERED_LEVELED_SETTINGS, WORK_SETTINGS, type OfferedLeveledSettingId, type WorkSettingId } from './offeredLeveledSettings';
+import { OFFERED_LEVELED_SETTINGS, WORK_SETTINGS, type WorkSettingId } from './offeredLeveledSettings';
 
 /** A setting's title as the settings pages say it, or null for one this app has no row for. */
 export function leveledSettingTitle(id: string | undefined): string | null {
@@ -23,13 +24,13 @@ export function describeLeveledSettingStartRefusal(code: unknown, details: unkno
 }
 
 /** The fixed setting a start was refused for, as the list before a start shows it. */
-export type RefusedStartSetting = Omit<LeveledSettingStartRefusalV1, 'settingId'> & Readonly<{ settingId: OfferedLeveledSettingId; failure: ActionExecuteFailure }>;
+export type RefusedStartSetting = LeveledSettingStartRefusalV1 & Readonly<{ failure: ActionExecuteFailure }>;
 
-/** Null for every other refusal, and for a setting that list has no line for. */
+/** Null for every other refusal, and for a setting of Happier's that list has no line for. The list knows what an Agent declares. */
 export function readRefusedStartSetting(failure: ActionExecuteFailure | undefined): RefusedStartSetting | null {
     const refusal = readLeveledSettingStartRefusalV1(failure?.details);
-    return failure && refusal && Object.hasOwn(OFFERED_LEVELED_SETTINGS, refusal.settingId)
-        ? { ...refusal, settingId: refusal.settingId as OfferedLeveledSettingId, failure } : null;
+    return failure && refusal && (Object.hasOwn(OFFERED_LEVELED_SETTINGS, refusal.settingId) || parsePluginSettingsFieldQualifiedId(refusal.settingId) !== null)
+        ? { ...refusal, failure } : null;
 }
 
 type Notice = NonNullable<WorkStartPreferencesV1['notices']>[number];

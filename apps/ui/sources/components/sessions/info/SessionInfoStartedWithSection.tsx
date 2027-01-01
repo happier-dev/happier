@@ -10,6 +10,7 @@ import { StartedWithLeveledSettings } from '@/components/settings/levels/Started
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
+import { useDeclaredStartedWithSettings } from '@/hooks/settings/useLeveledSettingsPicker';
 import { readSessionOwnerMetadataStartSettings } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -51,7 +52,8 @@ function StartedSettings(props: Readonly<{ session: Session; serverId: string; s
   const { session, serverId, settings, presetName } = props;
   const { ownerMetadata, read, projectRead, projectSelection } = useSessionManagedDefaults({ session, serverId });
   const projectName = useProjectNameOnPage({ project: projectSelection.project, path: ownerMetadata?.path, sourceName: projectRead.data?.source?.name });
-  return <StartedWithLeveledSettings testID="session-info-started-with-setting" settings={settings} names={{
+  const declared = useDeclaredStartedWithSettings(serverId, settings);
+  return <StartedWithLeveledSettings testID="session-info-started-with-setting" settings={settings} declared={declared} names={{
     projectName, teamName: projectRead.data?.teamName ?? read.context.teamName,
     organization: read.context.policyDefaults?.organization, presetName: presetName ?? undefined,
   }} />;

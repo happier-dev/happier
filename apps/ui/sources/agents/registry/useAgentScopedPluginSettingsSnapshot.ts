@@ -8,6 +8,7 @@ import {
     type MountedAgentAccountSettingsSource,
 } from '@/agents/registry/agentScopedPluginSettingsDeclarations';
 import type { AgentPluginSettingsReadiness, AgentPluginSettingsSnapshot } from '@/agents/registry/registryUiBehavior';
+import type { OwnDeclaredSettingChoice } from '@/hooks/settings/useLeveledSetting';
 import { readOwnLeveledPluginSettingChoices } from '@/sync/domains/plugins/settings/ownLeveledPluginSettingChoices';
 import {
     projectScopedPluginSettingsFields,
@@ -44,6 +45,8 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
     ready: boolean;
     readiness: AgentPluginSettingsReadiness | null;
     startSettingsSource: MountedAgentAccountSettingsSource | undefined;
+    /** What the person chose for themselves about the Agent's settings that count in several places. */
+    ownStartChoices: OwnDeclaredSettingChoice;
 }> {
     /**
      * The selected installed Agent's declarations are the only owners of the
@@ -196,28 +199,32 @@ export function useAgentScopedPluginSettingsSnapshot(params: Readonly<{
             : null,
         [selectedAgentHasScopedSettings, selectedAgentSettingsReady, selectedAgentSettingsSources],
     );
+    const { ready: accountReady, settled: accountSettled, values: accountValues } = selectedAgentAccountSettings.state;
+    const ownStartChoices = React.useMemo((): OwnDeclaredSettingChoice => {
+        const declaration = selectedAgentScopedSettingsDeclarations.account;
+        if (!params.enabled || !declaration) return { status: 'loading' };
+        if (!accountReady) return { status: accountSettled ? 'unavailable' : 'loading' };
+        const choices = readOwnLeveledPluginSettingChoices({
+            pluginId: declaration.pluginId, target: { kind: 'agent', agent: declaration.agent }, values: accountValues, settings: accountSettings,
+            fields: declaration.leveledFields.flatMap(({ id, qualifiedId }) => {
+                const field = declaration.fields.find(candidate => candidate.key === id);
+                return field ? [{ qualifiedId, field }] : [];
+            }),
+        });
+        return choices ? { status: 'ready', choices } : { status: 'unavailable' };
+    }, [accountReady, accountSettings, accountSettled, accountValues, params.enabled, selectedAgentScopedSettingsDeclarations.account]);
     const startSettingsSource = React.useMemo<MountedAgentAccountSettingsSource | undefined>(() => {
         const declaration = selectedAgentScopedSettingsDeclarations.account;
         const lifetime = params.accountLifetime;
-        const { ready, values } = selectedAgentAccountSettings.state;
         if (!params.enabled || !lifetime || !declaration?.leveledFields.length) return undefined;
         return {
             lifetime,
             agent: declaration.agent,
             fields: declaration.leveledFields,
             async readMember() {
-                if (!ready || !lifetime.isCurrent()) return readUnavailableAgentAccountMember();
-                const choices = readOwnLeveledPluginSettingChoices({
-                    pluginId: declaration.pluginId, target: { kind: 'agent', agent: declaration.agent }, values, settings: accountSettings,
-                    fields: declaration.leveledFields.flatMap(({ id, qualifiedId }) => {
-                        const field = declaration.fields.find(candidate => candidate.key === id);
-                        return field ? [{ qualifiedId, field }] : [];
-                    }),
-                });
-                return choices ? { choices } : readUnavailableAgentAccountMember();
+                return ownStartChoices.status === 'ready' && lifetime.isCurrent() ? { choices: ownStartChoices.choices } : readUnavailableAgentAccountMember();
             },
         };
-    }, [accountSettings, params.accountLifetime, params.enabled, selectedAgentAccountSettings.state.ready,
-        selectedAgentAccountSettings.state.values, selectedAgentScopedSettingsDeclarations.account]);
-    return { snapshot: selectedAgentPluginSettings, ready: selectedAgentSettingsReady, readiness, startSettingsSource };
+    }, [ownStartChoices, params.accountLifetime, params.enabled, selectedAgentScopedSettingsDeclarations.account]);
+    return { snapshot: selectedAgentPluginSettings, ready: selectedAgentSettingsReady, readiness, startSettingsSource, ownStartChoices };
 }

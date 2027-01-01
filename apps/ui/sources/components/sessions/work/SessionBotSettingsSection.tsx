@@ -7,7 +7,7 @@ import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/session
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from '@/components/settings/levels/AuthoredLeveledSettings';
 import { LeveledSettingPlacesContext } from '@/components/settings/levels/leveledSettingPlaces';
-import { OFFERED_LEVELED_SETTING_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { useOpenTeamDefaults } from '@/components/settings/teams/defaults/useOpenTeamDefaults';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
@@ -20,7 +20,7 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 const FACE_PX = 17;
 
-type Edit = Readonly<{ settings: LeveledSettingChoicesV1; id: OfferedLeveledSettingId }>;
+type Edit = Readonly<{ settings: LeveledSettingChoicesV1; id: string }>;
 
 /** A Bot's settings: what somebody chose for it, wherever it works. Each change is stored at once. */
 export const SessionBotSettingsSection = React.memo(function SessionBotSettingsSection(props: Readonly<{ session: Session; serverId: string }>) {

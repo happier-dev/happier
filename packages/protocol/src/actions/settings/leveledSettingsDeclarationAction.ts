@@ -112,7 +112,8 @@ export function describeLeveledSettingChoice(setting: LeveledActionSettingV1, ch
     : choices && Object.hasOwn(choices, setting.id) ? { ok: false as const } : undefined;
   return { anchor: setting.anchor, ...revision, effective: resolveLeveledSettingActionValue(setting, context, source),
     ...(choice === undefined ? { unset: true as const }
-      : !choice.ok ? { unreadable: true as const } : { value: choice.value }) };
+      : !choice.ok ? { unreadable: true as const }
+      : choice.value === undefined ? { unset: true as const } : { value: choice.value }) };
 }
 
 export function describeLeveledBotSettingChoice(

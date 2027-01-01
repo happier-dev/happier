@@ -125,6 +125,9 @@ it('names the setting itself while no value is known', () => {
     expect(said('coordinationWorkAtOnce')).toBe('Helpers at the same time: Default');
     expect(said('coordinationBigWork')).toBe('Big work: Default');
     expect(describeOwnWorkSettings({ usageLimitRecoveryPreference: 'wait' })).toEqual(['Account limit: Wait for the reset']);
+    // A value alone ("Always") wouldn't say what it is about.
+    expect(describeOwnWorkSettings({ coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always' }))
+        .toEqual(['Big work: Start right away', 'Save as tasks: Always']);
 });
 
 it('gives each setting its own chip, and changing one leaves the other', async () => {

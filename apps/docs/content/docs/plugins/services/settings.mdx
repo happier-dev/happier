@@ -44,9 +44,19 @@ value is always eligible; list every other place yourself.
 The field's schema, default, title and options apply at each place. The app shows
 the field under **Defaults for members** for a Home, Team or Group and under
 **Session defaults** for a project, in a section with the Agent's or plugin's name.
-A Team can also fix it. A Preset can store a value, but the preset editor doesn't
-show these fields yet. Bots, Workflows and the options for one start don't offer
-them. Secrets, daemon settings and per-server bindings are ineligible.
+A Team can also fix it.
+
+A field for an Agent also shows up where a person picks that Agent:
+
+- In the preset editor, **Add a setting** offers it when the preset runs on the
+  Agent and the field lists `preset`. If the preset changes to another Agent, the
+  value stays stored and the editor says that it counts only with the first one.
+- In New Session, **Options** offers it for one start while the Agent is chosen.
+- **Started with** in a session's **Info** shows a value somebody chose and where
+  it came from.
+
+Bots and Workflows don't offer these fields. Secrets, daemon settings and
+per-server bindings are ineligible.
 
 `buildPluginSettingsFieldQualifiedId` from `@happier-dev/plugin-sdk/settings`
 returns the id under which these places store the value.

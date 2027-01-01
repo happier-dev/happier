@@ -34,7 +34,9 @@ type OptionsChipParams = Readonly<{
 /** The open list. Where a value can be changed for good is read only while somebody looks. */
 function BeforeStartPicker(props: OptionsChipParams & Pick<AgentInputContentPopoverRenderArgs, 'maxHeight' | 'presentation' | 'requestClose'>) {
     const { openPreset, requestClose, start } = props;
-    const groupNames = useLeveledSettingGroupNames(start.scope ?? null, start.context, OFFERED_LEVELED_SETTING_IDS);
+    const { declared } = start;
+    const settingIds = React.useMemo(() => [...OFFERED_LEVELED_SETTING_IDS, ...(declared ?? []).flatMap(({ settings }) => settings.map(({ id }) => id))], [declared]);
+    const groupNames = useLeveledSettingGroupNames(start.scope ?? null, start.context, settingIds);
     const openTeam = useOpenTeamDefaults(props.serverId, start.context.primaryTeamId);
     const places = React.useMemo(() => {
         const leave = (go: (() => void) | undefined) => go && (() => { requestClose(); go(); });

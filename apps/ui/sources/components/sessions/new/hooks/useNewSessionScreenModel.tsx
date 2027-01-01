@@ -222,6 +222,7 @@ import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCred
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
+import { useLeveledSettingsPicker } from '@/hooks/settings/useLeveledSettingsPicker';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
@@ -291,6 +292,7 @@ import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel, PrepareManagedMachinePresetForFirstStart } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
+import { OFFERED_LEVELED_SETTINGS } from '@/components/settings/levels/offeredLeveledSettings';
 import { createNewSessionOptionsChip, NEW_SESSION_OPTIONS_CHIP_KEY } from '@/components/sessions/new/components/createNewSessionOptionsChip';
 import { createNewSessionInstructionsChip, type NewSessionInstructionsChipBridge } from '@/components/sessions/new/components/NewSessionInstructions';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
@@ -554,6 +556,7 @@ function resolvePersistedWindowsLaunchOverrideForMachine(
 /** One frozen empty projection record, so an absent projection keeps a stable identity. */
 const EMPTY_PLUGIN_PROJECTION_RECORD = Object.freeze({}) as Readonly<Record<string, never>>;
 const EMPTY_ROUTE_SOURCES: readonly never[] = [];
+const NO_START_SETTINGS = {};
 const EMPTY_CATALOG_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const EMPTY_PLACEMENT_MACHINES: Machine[] = [];
 const EMPTY_DESTINATION_SERVER_IDS: readonly string[] = [];
@@ -6001,9 +6004,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Only the Account's inline Presets carry environment values. Shared Artifact Presets carry requirements.
     const ownsFailedPreset = Boolean(accountSettingsScope && failedPreset && !failedPreset.artifactId
         && !failedPreset.shared && !isEmbedWindowContext());
+    const agentStartSettings = useLeveledSettingsPicker({
+        serverId: backgroundDetailsReady ? targetServerId ?? null : null, target: 'request', agent: canonicalAgentTarget?.identity, choices: startSettings ?? NO_START_SETTINGS,
+    }).owners;
+    const { ownStartChoices } = selectedAgentScopedPluginSettings;
+    const declaredStartSettings = React.useMemo(() => agentStartSettings.map(({ owner, settings: own }) => ({
+        owner, settings: own.map(setting => ({ ...setting, member: ownStartChoices })),
+    })), [agentStartSettings, ownStartChoices]);
     // The refused setting has a place in Options: they open at it, and no line above the composer says it again.
     const offersStartOptions = Boolean(targetServerId) && hostBoundMachineId === null;
-    const refusedStartSetting = offersStartOptions && !cloudHomeSelected ? actionRefusedStartSetting : null;
+    const refusedSettingId = actionRefusedStartSetting?.setting.settingId;
+    const refusedHasLine = refusedSettingId !== undefined && (Object.hasOwn(OFFERED_LEVELED_SETTINGS, refusedSettingId)
+        || declaredStartSettings.some(({ settings: own }) => own.some(({ id }) => id === refusedSettingId)));
+    const refusedStartSetting = offersStartOptions && !cloudHomeSelected && refusedHasLine ? actionRefusedStartSetting : null;
     const refusedSetting = refusedStartSetting?.setting;
     React.useEffect(() => {
         if (refusedSetting) setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: NEW_SESSION_OPTIONS_CHIP_KEY });
@@ -6230,6 +6243,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             openPreset: ownPresetId ? () => openProfileEdit({ profileId: ownPresetId }) : undefined,
             start: {
                 settings: startSettings, onChange: setStartSettings, refused: refusedStartSetting, context, scope: startScope,
+                declared: declaredStartSettings,
                 setup: [{ source: 'preset', settings: preset?.settings }, { source: 'crew-row', settings: crewLeadSetup?.settings }],
                 names: {
                     projectName: launchProjectName,
@@ -6239,7 +6253,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 },
             },
         });
-    }, [cloudHomeSelected, crewLeadSetup, offersStartOptions, refusedStartSetting, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
+    }, [cloudHomeSelected, crewLeadSetup, declaredStartSettings, offersStartOptions, refusedStartSetting, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
         previewCrew?.name, setStartSettings, startScope, startSettings, targetServerId]);
     const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(

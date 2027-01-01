@@ -5,6 +5,8 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { StartedWithLeveledSettings } from './StartedWithLeveledSettings';
+// Last: on its own it would load the words of the settings before they exist (an import circle).
+import { createDeclaredLeveledSettingsFixture } from '@/dev/testkit/fixtures/declaredLeveledSettingFixtures';
 
 const id = 'coordinationHelperQuietReport';
 const row = `started-${id}`;
@@ -51,4 +53,27 @@ it('leaves out a value this App cannot read', async () => {
 it('stands nowhere while the Session kept nothing', async () => {
     const screen = await renderScreen(<StartedWithLeveledSettings testID="started" names={{}} settings={{}} />);
     expect(screen.getTextContent()).toBe('');
+});
+
+it('shows what the Session’s Agent declares like the others, and leaves out what nobody set or nothing here can name', async () => {
+    const [summaries, alone] = createDeclaredLeveledSettingsFixture('example.first', ['team'], 'Reviewer');
+    const identity = { pluginId: 'example.first', localId: 'reviewer' };
+    const lock = { organization: 'Clay House' };
+    const fixed = { value: 'hide', source: 'team', fixed: true, agent: { identity, fieldId: 'summaries',
+        decision: { status: 'available', value: 'hide', source: 'team', groupConflict: false, lock } } } as const;
+    const ordinary = { value: true, source: 'default', agent: { identity, fieldId: 'alone',
+        decision: { status: 'available', value: true, source: 'default', groupConflict: false, lock: null } } } as const;
+    const unread = { value: 'show', source: 'project', agent: { identity, fieldId: 'summaries',
+        decision: { status: 'repair_required', source: 'project', groupConflict: false, lock: null } } } as const;
+    const render = (declared: React.ComponentProps<typeof StartedWithLeveledSettings>['declared']) =>
+        renderScreen(<StartedWithLeveledSettings testID="started" names={{ teamName: 'Clay House' }} settings={{}} declared={declared} />);
+    const pluginId = identity.pluginId;
+    const shown = (await render([{ id: 'a', pluginId, setting: summaries!, choice: fixed }, { id: 'b', pluginId, setting: alone!, choice: ordinary },
+        { id: 'example.gone', pluginId: 'example.gone', setting: null, choice: fixed }])).getTextContent();
+    for (const words of ['Summaries', 'Hide', t('leveledSettings.source.fixedBy', { name: 'Clay House' })]) expect(shown).toContain(words);
+    for (const words of ['Work alone', 'example.gone']) expect(shown).not.toContain(words);
+    // The Session got the ordinary value because the project's couldn't be read: that value isn't the project's.
+    const said = (await render([{ id: 'a', pluginId, setting: summaries!, choice: unread }])).getTextContent();
+    expect(said).toContain(t('leveledSettings.source.unreadable'));
+    expect(said).not.toContain('Show');
 });

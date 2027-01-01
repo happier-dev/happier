@@ -3008,8 +3008,9 @@ managed work-settings chooser. A field targeting an Agent uses
 `{ scope: 'agent', places }` with any of `home`, `team`, `group`, `project` and
 `preset`; `preset` must be listed to count. A field targeting the plugin uses
 `{ scope: 'job', places: ['home'] }`. The person's own value is always eligible.
-The Preset editor and **Started with** don't show declared fields yet. The
-existing qualified settings field id, schema, default and display metadata
+The Preset editor and the options of one start offer the fields of the chosen
+Agent, and **Started with** shows what counted. Bots and Workflow steps can't
+carry declared fields. The existing qualified settings field id, schema, default and display metadata
 apply. Secret fields, daemon fields and server-specific bindings are
 ineligible. Agent runtimes read the admitted value through their usual Account
 Settings service, including when a Session or Run reopens.

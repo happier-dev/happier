@@ -18,7 +18,9 @@ import { LeveledSettingAnswer, QUIET_ICON_PX, readLeveledSettingAnswer } from '.
 import { LeveledSettingAskBox, useLeveledSettingAsk } from './LeveledSettingAsk';
 import type { RefusedStartSetting } from './leveledSettingStartWords';
 import { describeLeveledSettingPlace, insideSentence, type LeveledSettingNames } from './leveledSettingWords';
-import { LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS, type OfferedLeveledSettingId } from './offeredLeveledSettings';
+import {
+    LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTING_IDS, offeredLeveledSetting, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type OfferedLeveledSettingId,
+} from './offeredLeveledSettings';
 
 /** What a start brings with it: its own choices, and everything they are weighed against. */
 export type LeveledSettingsOfStart = Readonly<{
@@ -28,6 +30,8 @@ export type LeveledSettingsOfStart = Readonly<{
     /** What the chosen Preset, Crew and Role bring. */
     setup: readonly LeveledSettingNearerLayerV1[];
     names: LeveledSettingNames;
+    /** What the chosen Agent declares itself. */
+    declared?: readonly DeclaredSettingsOfOwner[];
     /** The Account this start belongs to, and what it calls the Groups it is in. */
     scope?: ServerAccountScope | null;
     groupNames?: ReadonlyMap<string, string | null>;
@@ -35,11 +39,15 @@ export type LeveledSettingsOfStart = Readonly<{
     refused?: Readonly<{ setting: RefusedStartSetting; retry: () => Promise<void> }> | null;
 }>;
 
-function stateOf<Id extends OfferedLeveledSettingId>(start: LeveledSettingsOfStart, id: Id) {
-    const state = authoredLeveledSettingState({ id, source: 'request', settings: start.settings, onChange: start.onChange,
+/** One of Happier's own by its id, or what the Agent declares. */
+type StartSetting = OfferedLeveledSettingId | DeclaredSettingsOfOwner['settings'][number];
+const idOf = (setting: StartSetting): string => typeof setting === 'string' ? setting : setting.id;
+
+function stateOf<Value extends LeveledSettingChoicesV1[string] | undefined>(start: LeveledSettingsOfStart, setting: AuthoredLeveledSetting<Value>) {
+    const state = authoredLeveledSettingState({ setting, source: 'request', settings: start.settings, onChange: start.onChange,
         context: start.context, others: start.setup, names: start.names, scope: start.scope, groupNames: start.groupNames });
     const refused = start.refused?.setting;
-    if (refused?.settingId !== id) return state;
+    if (refused?.settingId !== setting.id) return state;
     // This app may read what the computer can't. What the refusal says counts for the start.
     const { failure, source } = refused;
     const lock = { organization: refused.organization ?? describeLeveledSettingPlace(source, start.names) };
@@ -48,9 +56,9 @@ function stateOf<Id extends OfferedLeveledSettingId>(start: LeveledSettingsOfSta
 }
 
 /** The settings somebody chose or fixed for this start; the others are as Happier ships them. */
-export function leveledSettingsSetForStart(start: LeveledSettingsOfStart): readonly OfferedLeveledSettingId[] {
-    return OFFERED_LEVELED_SETTING_IDS.filter(id => {
-        const { counts } = stateOf(start, id);
+export function leveledSettingsSetForStart(start: LeveledSettingsOfStart): readonly StartSetting[] {
+    return [...OFFERED_LEVELED_SETTING_IDS, ...(start.declared ?? []).flatMap(({ settings }) => settings)].filter(setting => {
+        const { counts } = typeof setting === 'string' ? stateOf(start, offeredLeveledSetting(setting)) : stateOf(start, setting);
         return counts.status !== 'available' || counts.lock !== null || counts.groupConflict || counts.source !== 'default';
     });
 }
@@ -71,7 +79,7 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
 }>) {
     const { theme } = useUnistyles();
     const { all, onAllChange: setAll } = props;
-    const [open, setOpen] = React.useState<OfferedLeveledSettingId | null>(null);
+    const [open, setOpen] = React.useState<string | null>(null);
     // The refusal is gone while the next try runs; its line stays until that try is over.
     const [looking, setLooking] = React.useState<LeveledSettingsOfStart['refused']>(null);
     const refused = looking ?? props.refused;
@@ -87,8 +95,12 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
         void refused.retry().finally(() => setLooking(null));
     } } : undefined;
     const phone = isMobileLayoutWidth(useWindowWidth());
-    const list = (ids: readonly OfferedLeveledSettingId[]) => ids.map((id, index) => <StartLine key={id} id={id} start={start} tryAgain={id === refused?.setting.settingId ? tryAgain : undefined} refused={!!props.refusal} first={index === 0}
-        open={open === id} phone={phone} onToggle={() => setOpen(current => current === id ? null : id)} />);
+    const list = (settings: readonly StartSetting[]) => settings.map((setting, index) => {
+        const id = idOf(setting);
+        const line = { start, tryAgain: id === refused?.setting.settingId ? tryAgain : undefined, refused: !!props.refusal, first: index === 0,
+            open: open === id, phone, onToggle: () => setOpen(current => current === id ? null : id) };
+        return typeof setting === 'string' ? <StartLine key={id} setting={offeredLeveledSetting(setting)} {...line} /> : <StartLine key={id} setting={setting} {...line} />;
+    });
     const set = leveledSettingsSetForStart(start);
     // Each list's own button leaves with it. The other one takes the focus, so the picker isn't left without it and stays open.
     const backRef = React.useRef<HappierFocusable | null>(null);
@@ -108,8 +120,11 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
         {props.refusal ? <Text testID="before-start.refusal" variant="body" style={styles.refusal}>{`${props.refusal} ${t('leveledSettings.start.takeBack')}`}</Text> : null}
         {/* Two lists: each one opens at its own top. */}
         <ScrollView key={all ? 'all' : 'set'} style={styles.lines} contentContainerStyle={styles.linesEnd} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-            {all ? LEVELED_SETTING_GROUPS.map(({ id: group, settings }, index) => <View key={group}>
-                    <Text variant="meta" emphasis="medium" style={[styles.group, index === 0 ? styles.groupFirst : null]}>{t(`leveledSettings.start.groups.${group}`)}</Text>
+            {all ? [
+                ...LEVELED_SETTING_GROUPS.map(({ id, settings }) => ({ id, title: t(`leveledSettings.start.groups.${id}`), settings })),
+                ...(props.declared ?? []).map(({ owner, settings }) => ({ id: owner.key, title: t(`leveledSettings.owner.${owner.kind}`, { name: owner.name }), settings })),
+            ].map(({ id: group, title, settings }, index) => <View key={group}>
+                    <Text variant="meta" emphasis="medium" style={[styles.group, index === 0 ? styles.groupFirst : null]}>{title}</Text>
                     {list(settings)}
                 </View>)
                 : set.length > 0 ? list(set) : <Text testID="before-start.nobody" variant="body" style={styles.nobody}>{t('leveledSettings.start.nobody')}</Text>}
@@ -122,20 +137,19 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
     </View>;
 });
 
-function StartLine<Id extends OfferedLeveledSettingId>(props: Readonly<{
-    id: Id; start: LeveledSettingsOfStart; refused: boolean; first: boolean; open: boolean; phone: boolean; onToggle: () => void;
+function StartLine<Value extends LeveledSettingChoicesV1[string] | undefined>(props: Readonly<{
+    setting: AuthoredLeveledSetting<Value>; start: LeveledSettingsOfStart; refused: boolean; first: boolean; open: boolean; phone: boolean; onToggle: () => void;
     tryAgain?: React.ComponentProps<typeof LeveledSettingAnswer>['tryAgain'];
 }>) {
     const { theme } = useUnistyles();
-    const { id, open } = props;
-    const setting = OFFERED_LEVELED_SETTINGS[id];
+    const { open, setting } = props;
     const { options, words } = setting;
-    const chosen = stateOf(props.start, id);
+    const chosen = stateOf(props.start, setting);
     const state = props.refused && chosen.own.state === 'unset' ? { ...chosen, canEdit: false } : chosen;
     const { counts, names } = state;
     const answer = readLeveledSettingAnswer({ state, words, names });
-    const testID = `before-start.${id}`;
-    const ask = useLeveledSettingAsk({ state, title: t(setting.title), words, mine: answer.mine, open });
+    const testID = `before-start.${setting.id}`;
+    const ask = useLeveledSettingAsk({ state, title: setting.title, words, mine: answer.mine, open });
     const said = answer.shown === undefined ? t('leveledSettings.start.unknown') : words.say?.(answer.shown) ?? insideSentence(words.short(answer.shown));
     const mark = counts.lock ? 'lock' : answer.unreadable ? 'key' : null;
     const brief = (value: (typeof options)[number]['value']) => {
@@ -146,7 +160,7 @@ function StartLine<Id extends OfferedLeveledSettingId>(props: Readonly<{
     return <View style={[styles.line, props.first ? null : styles.lineBelow]}>
         <HappierPressable testID={testID} accessibilityRole="button" expanded={open} onPress={props.onToggle} style={styles.lineHead}>
             <View style={styles.lineWords}>
-                <Text variant="label" style={styles.say}>{t(setting.lead ?? setting.title)}
+                <Text variant="label" style={styles.say}>{setting.lead ?? setting.title}
                     <Text variant="label" style={styles.dot}>{' · '}</Text>
                     <Text variant="label" emphasis="medium" style={styles.value}>{said}</Text>
                 </Text>

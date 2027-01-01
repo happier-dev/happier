@@ -3,11 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { OwnDeclaredSettingChoice } from '@/hooks/settings/useLeveledSetting';
 import { t } from '@/text';
 
 import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './leveledSettingPlaces';
 import { LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTINGS } from './offeredLeveledSettings';
 import { LeveledSettingsBeforeStart, leveledSettingsSetForStart, type LeveledSettingsOfStart } from './LeveledSettingsBeforeStart';
+// Last: on its own it would load the words of the settings before they exist (an import circle).
+import { createDeclaredLeveledSettingsFixture } from '@/dev/testkit/fixtures/declaredLeveledSettingFixtures';
 
 const id = 'coordinationHelperQuietReport';
 const line = `before-start.${id}`;
@@ -171,4 +174,28 @@ it('opens at the fixed setting a start was refused for, and looks for it again',
     await screen.update(list({ setting: refusal('settings_repair_required'), retry }));
     expect(screen.getTextContent()).toContain('Update this app, then try again.');
     await screen.unmount();
+});
+
+it('gives what the chosen Agent declares its line, and carries a choice made there with the start', async () => {
+    const [summaries, alone] = createDeclaredLeveledSettingsFixture('example.first', ['team'], 'Reviewer');
+    const ofAgent = (member?: OwnDeclaredSettingChoice) => [{ owner: summaries!.owner, settings: [summaries!, alone!].map(setting => ({ ...setting, member })) }];
+    const ids = (start: Partial<LeveledSettingsOfStart>) => counted(start).map(setting => typeof setting === 'string' ? setting : setting.id);
+    const team = { primaryTeamId: 'clay', teamName: 'Clay House', teamDefaults: { team: { fixedSettings: { [summaries!.id]: 'hide' } }, groups: {} } };
+    expect(ids({ declared: ofAgent() })).toEqual([]);
+    expect(ids({ declared: ofAgent(), context: team })).toEqual([summaries!.id]);
+    expect(ids({ context: team })).toEqual([]);
+    expect(ids({ declared: ofAgent({ status: 'ready', choices: { [alone!.id]: false } }) })).toEqual([alone!.id]);
+
+    const fixed = (await renderStart({ declared: ofAgent(), context: team })).screen;
+    expect(fixed.getTextContent()).toContain('Summaries · hide');
+    expect(fixed.getTextContent()).toContain(t('leveledSettings.source.fixedBy', { name: 'Clay House' }));
+
+    const { screen, chosen } = await renderStart({ declared: ofAgent() });
+    await screen.pressByTestIdAsync('before-start.all');
+    expect(screen.getTextContent()).toContain(t('leveledSettings.owner.agent', { name: 'Reviewer' }));
+    await screen.pressByTestIdAsync(`before-start.${summaries!.id}`);
+    await screen.pressByTestIdAsync(`before-start.${summaries!.id}:"hide"`);
+    expect(chosen.current).toEqual({ [summaries!.id]: 'hide' });
+    await screen.pressByTestIdAsync('before-start.back');
+    expect(screen.getTextContent()).toContain('Summaries · hide');
 });

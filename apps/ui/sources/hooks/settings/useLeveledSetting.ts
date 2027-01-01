@@ -75,6 +75,13 @@ export type OwnDeclaredSettingChoice = Readonly<{ status: 'loading' | 'unavailab
 /** A setting this app doesn't bring itself. `member` is left out where a page shows only what stands there. */
 export type DeclaredLeveledSettingRef<Value> = Readonly<{ id: string; descriptor: LeveledSettingDescriptorV1<Value>; member?: OwnDeclaredSettingChoice }>;
 
+/** What is weighed for a declared setting: everything else, and what the person chose in the plugin's own record. */
+export function withOwnDeclaredSettingChoice(context: ManagedSessionDefaultsContext, member: OwnDeclaredSettingChoice | undefined): ManagedSessionDefaultsContext {
+    if (member?.status === 'ready') return { ...context, memberDefaults: { ...context.memberDefaults, settings: { ...context.memberDefaults?.settings, ...member.choices } } };
+    return member?.status === 'unavailable'
+        ? { ...context, readFailures: { ...context.readFailures, member: makeFailure('target_unavailable') } } : context;
+}
+
 const UNOBSERVED = Symbol('unobserved account settings');
 const UNSET = Symbol('unset account choice');
 const ME_TEAM = resolveManagedSessionDefaultsTeamId({});
@@ -181,21 +188,20 @@ export function useLeveledSetting(setting: LeveledSettingIdV1 | DeclaredLeveledS
 
     const admitted = projectRead.data?.context;
     const stored = accountChoice === UNOBSERVED || accountChoice === UNSET ? null : StrictJsonValueSchema.safeParse(accountChoice);
-    const memberDefaults = declared ? { settings: member?.status === 'ready' ? member.choices : {} }
+    const memberDefaults = declared ? { settings: {} }
         : accountChoice === UNOBSERVED ? admitted?.memberDefaults
         : { settings: accountChoice === UNSET ? {} : { [id]: stored?.success ? stored.data : null } };
     const policy = getOrganizationPolicySessionDefaults(readOrganizationPolicy());
-    const capturedContext = buildManagedSessionDefaultsContext({
+    const capturedContext = withOwnDeclaredSettingChoice(buildManagedSessionDefaultsContext({
         context: admitted,
         ...(team ? { primaryTeamId: team.team.id, team: team.team } : {}),
         ...(home ? { home: governance?.data?.policy.sessionDefaults } : {}),
         ...(me && ME_TEAM === null ? { home: homeDefaults?.data?.homeDefaults } : {}),
         memberDefaults, policy,
-    });
+    }), member);
     const homeFailure = me && !homeDefaults?.data ? homeDefaults?.error : null;
-    const context = homeFailure || member?.status === 'unavailable' ? { ...capturedContext, readFailures: { ...capturedContext.readFailures,
-        ...(homeFailure ? { home: makeFailure('code' in homeFailure && typeof homeFailure.code === 'string' ? homeFailure.code : homeFailure.kind) } : {}),
-        ...(member?.status === 'unavailable' ? { member: makeFailure('target_unavailable') } : {}),
+    const context = homeFailure ? { ...capturedContext, readFailures: { ...capturedContext.readFailures,
+        home: makeFailure('code' in homeFailure && typeof homeFailure.code === 'string' ? homeFailure.code : homeFailure.kind),
     } } : capturedContext;
     const effectiveGroupIds = context.groupIds?.length ? context.groupIds : NO_GROUP_IDS;
     // The Group editor can inspect a Group outside the viewer's effective memberships.

@@ -1,13 +1,15 @@
 import { WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
-import type { LeveledSettingChoicesV1, LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { LEVELED_SETTINGS_V1, type LeveledSettingChoicesV1, type LeveledSettingDescriptorV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
-import type { TranslationKeyNoParams } from '@/text';
+import type { DeclaredLeveledSettingRef, OwnDeclaredSettingChoice } from '@/hooks/settings/useLeveledSetting';
+import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
     AUTONOMOUS_CHECK_IN_OPTIONS, autonomousCheckInWords, COORDINATOR_KEEP_OPTIONS, coordinatorKeepWords, FIX_ROUNDS_OPTIONS, fixRoundsWords, ON_OFF_OPTIONS, onOffWords,
     ACCOUNT_LIMIT_OPTIONS, accountLimitWords, WORK_AT_ONCE_OPTIONS, workAtOnceWords,
 } from './coordinationWords';
+import type { DeclaredLeveledSetting, LeveledSettingOwner } from './declaredLeveledSettings';
 import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords } from './helperQuietReportWords';
 import type { LeveledSettingWords } from './leveledSettingWords';
 import { SESSION_MESSAGE_COLLECT_OPTIONS, sessionMessageCollectWords } from './sessionMessageCollectWords';
@@ -61,12 +63,12 @@ export const WORKFLOW_SETTINGS: { readonly [Id in WorkflowSettingId]: WorkflowSe
     coordinationBigWork: {
         title: 'leveledSettings.bigWork.title', description: 'leveledSettings.bigWork.description',
         options: BIG_WORK_OPTIONS, words: bigWorkWords,
-        work: { testID: 'big-work', title: 'leveledSettings.bigWork.title', mark: 'chats-circle', sessionOnly: true },
+        work: { testID: 'big-work', title: 'leveledSettings.bigWork.title', mark: 'list-checks', sessionOnly: true },
     },
     coordinationSaveAsTasks: {
         title: 'session.planOutput.saveWorkAsTasks', description: 'leveledSettings.saveAsTasks.description',
         options: SAVE_AS_TASKS_OPTIONS, words: saveAsTasksWords,
-        work: { testID: 'save-as-tasks', title: 'session.planOutput.saveWorkAsTasks', mark: 'chats-circle', sessionOnly: true },
+        work: { testID: 'save-as-tasks', title: 'session.planOutput.saveWorkAsTasks', mark: 'check-square', sessionOnly: true },
     },
 };
 export const WORKFLOW_SETTING_IDS: readonly WorkflowSettingId[] = [
@@ -95,6 +97,22 @@ export const OFFERED_LEVELED_SETTING_IDS: readonly OfferedLeveledSettingId[] = [
     'coordinationAutonomousCheckIn', 'automaticFixRounds',
     'sessionMessageCollect',
 ];
+
+/** A setting in its words and with its choices, wherever somebody can set it: Happier's own, or one an Agent declares. */
+export type AuthoredLeveledSetting<Value> = DeclaredLeveledSettingRef<Value> & Readonly<{
+    title: string; description?: string; lead?: string;
+    options: readonly Readonly<{ id: string; value: Value }>[]; words: LeveledSettingWords<Value>;
+}>;
+/** What an Agent declares, together by whose it is, with what the person chose for themselves. */
+export type DeclaredSettingsOfOwner = Readonly<{ owner: LeveledSettingOwner; settings: readonly (DeclaredLeveledSetting & Readonly<{ member?: OwnDeclaredSettingChoice }>)[] }>;
+
+const DESCRIPTORS: { readonly [Id in LeveledSettingIdV1]: LeveledSettingDescriptorV1<LeveledSettingValueV1<Id>> } = LEVELED_SETTINGS_V1;
+
+export function offeredLeveledSetting<Id extends OfferedLeveledSettingId>(id: Id): AuthoredLeveledSetting<LeveledSettingValueV1<Id>> {
+    const { title, description, lead, options, words } = OFFERED_LEVELED_SETTINGS[id];
+    return { id, descriptor: DESCRIPTORS[id], title: t(title), description: t(description), ...(lead ? { lead: t(lead) } : {}), options, words };
+}
+
 /** All of them before a start: each one stands in one group, in the order it is read there. */
 export const LEVELED_SETTING_GROUPS: readonly Readonly<{ id: 'works' | 'hear' | 'fails'; settings: readonly OfferedLeveledSettingId[] }>[] = [
     { id: 'works', settings: [...WORK_START_SETTING_IDS, 'coordinationWorkAtOnce', 'sessionMessageCollect'] },

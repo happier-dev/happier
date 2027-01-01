@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
-import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { backendTargetKeysMatch, readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import type { AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
@@ -24,6 +24,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
+import { useLeveledSettingsPicker } from '@/hooks/settings/useLeveledSettingsPicker';
 import { Modal } from '@/modal';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -44,6 +45,7 @@ import { useSlimProfileAgentEntries } from './useSlimProfileAgentEntries';
 const ENGINE_FIELDS = ['agentTarget'] as const;
 const PERMISSION_FIELDS = ['permissionMode'] as const;
 const INHERITED_ENGINE = 'inherited-engine';
+const NO_CHOICES = {};
 
 /** What a Preset can set beside who starts and on what, in the page's order. Only what is set or added stands on the page. */
 const PRESET_SETTINGS = ['permission', 'approvals', 'tools', 'accounts', 'machine', 'checkout', 'environment', 'toolCalls',
@@ -142,6 +144,12 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     // Read from the retained catalog: a pinned Machine that is offline still shows its Agent's Tools and Accounts.
     const agent = serverId !== null && agentTargetKey ? entries.find(entry => backendTargetKeysMatch(resolveProfileBackendTargetKeyForEntry(entry), agentTargetKey)) : undefined;
     const agentEntry = agent?.agentCatalogEntry;
+    // Whose settings it can carry is known from the Preset itself, before any computer answers.
+    const settingsAgent = React.useMemo(() => {
+        const target = agentTargetKey ? readPersistedBackendTargetRefV2(agentTargetKey) : null;
+        return target?.kind === 'agent' ? target.identity : null;
+    }, [agentTargetKey]);
+    const agentSettings = useLeveledSettingsPicker({ serverId, target: 'preset', agent: settingsAgent, choices: setup.settings ?? NO_CHOICES });
     const changeFields = React.useCallback((fields: Partial<WorkflowStepExecutionSelection>) =>
         setSetup(current => applyPresetSetupSelection(current, fields, Date.now())), []);
     const changeField = React.useCallback<SessionAuthoringControlsProps['onChangeField']>((field, value) =>
@@ -396,6 +404,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 testID="profile-slim-settings"
                 title={t('leveledSettings.authored.title')}
                 settings={setup.settings}
+                declared={agentSettings}
                 others={{ offers, onAdd: addSetting }}
                 onChange={settings => setSetup(current => ({ ...current, settings }))}
             />

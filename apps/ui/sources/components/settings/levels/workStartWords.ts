@@ -20,5 +20,11 @@ const SAVE_AS_TASKS: Readonly<Record<SaveAsTasks, TranslationKeyNoParams>> = {
 export const BIG_WORK_OPTIONS = (['start_right_away', 'show_plan_first'] as const).map(value => ({ id: value, value }));
 export const SAVE_AS_TASKS_OPTIONS = (['when_it_helps', 'always', 'only_when_i_ask'] as const).map(value => ({ id: value, value }));
 
-export const bigWorkWords: LeveledSettingWords<BigWork> = { field: value => t(BIG_WORK[value]), short: value => t(BIG_WORK[value]) };
-export const saveAsTasksWords: LeveledSettingWords<SaveAsTasks> = { field: value => t(SAVE_AS_TASKS[value]), short: value => t(SAVE_AS_TASKS[value]) };
+export const bigWorkWords: LeveledSettingWords<BigWork> = {
+    field: value => t(BIG_WORK[value]), short: value => t(BIG_WORK[value]),
+    chip: value => `${t('leveledSettings.bigWork.title')}: ${t(BIG_WORK[value])}`,
+};
+export const saveAsTasksWords: LeveledSettingWords<SaveAsTasks> = {
+    field: value => t(SAVE_AS_TASKS[value]), short: value => t(SAVE_AS_TASKS[value]),
+    chip: value => `${t('session.planOutput.saveWorkAsTasks')}: ${t(SAVE_AS_TASKS[value])}`,
+};

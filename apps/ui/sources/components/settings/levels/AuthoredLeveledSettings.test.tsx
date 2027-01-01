@@ -10,6 +10,8 @@ import { t } from '@/text';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { AuthoredLeveledSettings, type LeveledSettingsOfBot } from './AuthoredLeveledSettings';
+// Last: on its own it would load the words of the settings before they exist (an import circle).
+import { createDeclaredLeveledSettingsFixture } from '@/dev/testkit/fixtures/declaredLeveledSettingFixtures';
 
 const id = 'coordinationHelperQuietReport';
 const collectId = 'sessionMessageCollect';
@@ -131,6 +133,33 @@ it('keeps and names what this app can’t show', async () => {
     expect(screen.findByTestId('more-others')).toBeTruthy();
     await chooseDropdownMenuItem(screen, `more-${id}`, '10');
     expect(saved.current).toEqual({ ...newer, [id]: { afterMinutes: 10 } });
+});
+
+it('adds what the Preset’s Agent declares under its name, and keeps what stands there for another Agent', async () => {
+    const [summaries] = createDeclaredLeveledSettingsFixture('example.first', ['preset'], 'Reviewer');
+    const other = 'example.other/settings/account/work/fields/summaries';
+    const saved: { current: LeveledSettingChoicesV1 } = { current: { [other]: 'hide' } };
+    function Harness() {
+        const [settings, setSettings] = React.useState(saved.current);
+        saved.current = settings;
+        return <AuthoredLeveledSettings testID="more" title="More settings" settings={settings} onChange={setSettings} declared={{
+            owners: [{ owner: summaries!.owner, settings: [summaries!] }], leftovers: [{ id: other, why: 'otherAgent', name: 'Painter' }],
+        }} />;
+    }
+    const screen = await renderScreen(<Harness />);
+    const menu = menuOf(screen, 'more-add').props;
+    const offered = (menu.items as readonly DropdownMenuItem[]).find(item => item.id === summaries!.id)!;
+    expect(offered).toMatchObject({ title: 'Summaries', subtitle: 'What to share in a review' });
+    expect(menu.categoryTitles[offered.category!]).toBe(t('leveledSettings.owner.agent', { name: 'Reviewer' }));
+    await chooseDropdownMenuItem(screen, 'more-add', summaries!.id);
+    await chooseDropdownMenuItem(screen, `more-${summaries!.id}`, '"hide"');
+    expect(saved.current).toEqual({ [other]: 'hide', [summaries!.id]: 'hide' });
+    expect(screen.getTextContent()).toContain(t('leveledSettings.more.otherAgent', { name: 'Painter' }));
+
+    await screen.pressByTestIdAsync(`more-${summaries!.id}.takeOut`);
+    expect(saved.current).toEqual({ [other]: 'hide' });
+    await screen.pressByTestIdAsync(`more-leftover:${other}.reset`);
+    expect(saved.current).toEqual({});
 });
 
 const bot = (write: Partial<LeveledSettingsOfBot['write']> = {}): LeveledSettingsOfBot => ({

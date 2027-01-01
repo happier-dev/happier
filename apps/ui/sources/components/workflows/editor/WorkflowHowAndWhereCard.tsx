@@ -381,7 +381,7 @@ export function WorkflowHowAndWhereCard(
     return renderWorkflowCardFieldRow(work.testID, t(work.title),
       <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} readOnly={readOnly}
         onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}
-        testID={`${id}-${work.testID}`} />);
+        testID={`${id}-${work.testID}`} />, 2);
   });
   const moreSettings = (
     <WorkflowMoreSettings

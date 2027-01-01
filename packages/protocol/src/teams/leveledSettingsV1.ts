@@ -130,7 +130,7 @@ export function projectStoredAccountUsageLimitRecoveryPreferenceV1(
 }
 
 /** Reset the place once, including the old mode that could still supply it. */
-export function resetStoredAccountLeveledSettingV1(raw: Readonly<Record<string, unknown>>, id: LeveledSettingIdV1) {
+export function resetStoredAccountLeveledSettingV1(raw: Readonly<Record<string, unknown>>, id: string) {
   const { [id]: _previous, ...rest }: Record<string, unknown> = raw;
   if (id !== USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID) return rest;
   const legacy = rest[USAGE_LIMIT_RECOVERY_SETTINGS_V1_ACCOUNT_KEY];
