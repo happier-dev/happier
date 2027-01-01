@@ -11,6 +11,7 @@ import { gitPullRequestMergeBaseKey } from './gitPullRequestMergeBaseKey.js';
 import { resolveGitWorktreeRemoteBase } from './gitWorktreeRemoteBase.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { copyWorktreeIncludeFiles, type WorktreeIncludeCopySummary } from './worktreeInclude.js';
+import { fetchGitWorktreeRemoteBase } from './fetchGitWorktreeRemoteBase.js';
 
 /**
  * The one place this package runs `git worktree add`.
@@ -77,13 +78,18 @@ export async function runGitWorktreeAdd(input: Readonly<{
     baseRef?: string | null;
     force?: boolean;
     noCheckout?: boolean;
+    signal?: AbortSignal;
 }>): Promise<GitWorktreeAddResult> {
+    if (input.branchMode === 'new') {
+        await fetchGitWorktreeRemoteBase({ cwd: input.repoRoot, baseRef: input.baseRef, signal: input.signal });
+    }
     const paths = readRepositoryFileSystem().commandPaths;
     const worktreePath = paths && isAbsolute(input.worktreePath)
         ? paths.toCommandPath(input.worktreePath)
         : input.worktreePath;
     // Git lists the worktree as soon as the add returns, so a removal must wait for the files that follow.
     return withGitWorktreeMutation(input.repoRoot, async () => {
+        input.signal?.throwIfAborted();
         const result = await runScmCommand({
             bin: 'git',
             cwd: input.repoRoot,
@@ -95,6 +101,7 @@ export async function runGitWorktreeAdd(input: Readonly<{
                 force: input.force,
                 noCheckout: input.noCheckout,
             }),
+            signal: input.signal,
             timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
             env: buildScmNonInteractiveEnv(),
         });

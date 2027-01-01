@@ -49,6 +49,7 @@ type GitWorkspaceCheckoutCreationInput = Readonly<{
     branchMode: 'new' | 'existing';
     preferredDisplayName?: string;
     namedStartKey?: string;
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>;
 
@@ -508,6 +509,7 @@ async function addGitWorktree(input: Readonly<{
     branchMode: 'new' | 'existing';
     force?: boolean;
     noCheckout?: boolean;
+    signal?: AbortSignal;
 }>): Promise<WorktreeIncludeCopySummary | undefined> {
     await readRepositoryFileSystem().mkdir(dirname(input.targetPath), { recursive: true });
 
@@ -520,6 +522,7 @@ async function addGitWorktree(input: Readonly<{
         baseRef: input.baseRef,
         force: input.force,
         noCheckout: input.noCheckout,
+        signal: input.signal,
     });
     if (result.success) {
         return result.worktreeInclude;
@@ -551,6 +554,7 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
     branchName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<string> {
     const files = readRepositoryFileSystem();
@@ -567,6 +571,7 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
             baseRef: input.baseRef,
             branchMode: input.branchMode,
             noCheckout: true,
+            signal: input.signal,
         });
         const temporaryIdentity = await inspectGitCheckoutIdentity({ cwd: temporaryTargetPath });
         if (!temporaryIdentity) {
@@ -794,6 +799,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     branchMode: 'new' | 'existing';
     requireNew?: true;
     namedStartKey?: string;
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<Readonly<{
     targetPath: string;
@@ -873,6 +879,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
                 branchName,
                 baseRef: normalizedBaseRef,
                 branchMode: input.branchMode,
+                signal: input.signal,
                 assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
             }),
             branchName,
@@ -888,6 +895,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         baseRef: normalizedBaseRef,
         branchMode: input.branchMode,
         force: branchRegistration.missingAtTarget,
+        signal: input.signal,
     });
 
     const targetPath = await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath });
@@ -1150,6 +1158,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
             displayName: branchName,
             baseRef: null,
             branchMode: 'existing',
+            signal: input.signal,
             assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
         });
     }
@@ -1167,6 +1176,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
                 displayName: candidateBranchName,
                 baseRef: normalizedBaseRef,
                 branchMode: input.branchMode,
+                signal: input.signal,
                 assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
             });
             return {

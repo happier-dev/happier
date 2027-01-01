@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/plugin-sdk/scm';
 
 import {
+    createRealGitScmBackendRuntimeServices,
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
     type GitScmCommandRunner,
@@ -243,6 +244,57 @@ describe('git worktree operations', () => {
             expect(git(repo, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${displayName}`) || null).toBe(upstream);
         } finally {
             rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it.each(['fresh', 'offline', 'cancelled'] as const)('creates from the remote base with a %s fetch', async (scenario) => {
+        const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'happier-worktree-fresh-base-')));
+        const remote = join(fixture, 'remote.git');
+        const publisher = join(fixture, 'publisher');
+        const repo = join(fixture, 'checkout');
+        const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        try {
+            git(fixture, 'init', '--bare', '-b', 'main', remote);
+            git(fixture, 'init', '-b', 'main', publisher);
+            git(publisher, 'config', 'user.name', 'Fixture');
+            git(publisher, 'config', 'user.email', 'fixture@example.invalid');
+            git(publisher, 'commit', '--allow-empty', '-m', 'cached tip');
+            git(publisher, 'push', remote, 'main', 'HEAD:refs/heads/release/next');
+            git(fixture, 'clone', remote, repo);
+            const cached = git(repo, 'rev-parse', 'origin/release/next');
+            git(publisher, 'commit', '--allow-empty', '-m', 'new remote tip');
+            const fresh = git(publisher, 'rev-parse', 'HEAD');
+            git(publisher, 'push', remote, 'main', 'HEAD:refs/heads/release/next');
+            if (scenario === 'offline') git(repo, 'remote', 'set-url', 'origin', join(fixture, 'unreachable.git'));
+
+            const controller = new AbortController();
+            const create = () => gitWorktreeCreate({
+                context: { cwd: repo, projectKey: 'project', detection: { isRepo: true, rootPath: repo, mode: '.git' } },
+                request: { cwd: repo, displayName: 'fresh-topic', baseRef: 'origin/release/next' },
+                signal: controller.signal,
+            });
+            if (scenario === 'cancelled') {
+                const realRunner = createRealGitScmBackendRuntimeServices().runCommand;
+                const response = await runWithGitScmCommandRunner(async (input) => {
+                    if (input.args[0] !== 'fetch') return realRunner!(input);
+                    // Stall only the network process, then cancel while it is in flight.
+                    if (!input.signal) throw new Error('Fetch did not receive the operation signal');
+                    const stopped = new Promise<never>((_, reject) => {
+                        input.signal?.addEventListener('abort', () => reject(input.signal?.reason), { once: true });
+                    });
+                    controller.abort(new Error('Worktree creation cancelled'));
+                    return stopped;
+                }, create);
+                expect(response).toMatchObject({ success: false, error: 'Worktree creation cancelled' });
+                expect(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/fresh-topic')).toBe('');
+                return;
+            }
+            const response = await runWithRealGitScmRuntime(create);
+            if (!response.success) throw new Error(response.error);
+            expect(git(response.worktreePath, 'rev-parse', 'HEAD')).toBe(scenario === 'fresh' ? fresh : cached);
+            expect(git(repo, 'rev-parse', 'origin/main')).toBe(cached);
+        } finally {
+            rmSync(fixture, { recursive: true, force: true });
         }
     });
 
