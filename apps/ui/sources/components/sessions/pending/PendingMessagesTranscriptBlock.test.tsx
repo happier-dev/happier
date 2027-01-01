@@ -3081,6 +3081,31 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.sendNow:p1')).toBeTruthy();
     });
 
+    it.each([
+        { name: 'the first message, which could not be sent', blocked: 'p1', shown: false },
+        { name: 'a later message, which could not be sent', blocked: 'p2', shown: true },
+    ])('promises that the first message runs next unless it is blocked: $name', async ({ blocked, shown }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = {
+            active: true, thinking: true, thinkingAt: Date.now(), presence: 'online', agentStateVersion: 1,
+            agentState: { controlledByUser: false, capabilities: {
+                inFlightSteer: true, inFlightSteerSupported: true, inFlightSteerAvailable: false,
+            } },
+        };
+        const message = (id: string): PendingMessage => ({
+            id, text: id, displayText: undefined, createdAt: 0, updatedAt: 0, localId: id, rawRecord: {},
+            ...(id === blocked ? { source: 'server_pending', pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'attempt_expired_before_write' } : {}),
+        });
+
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [message('p1'), message('p2')], discardedMessages: [],
+        }));
+
+        expect(screen.getTextContent()).toContain(t('session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite'));
+        expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
+    });
+
     it('shows the terminal-draft variant of the notice when the CLI published user_terminal_draft', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = {

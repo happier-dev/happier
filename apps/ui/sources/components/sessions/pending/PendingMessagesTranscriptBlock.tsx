@@ -420,6 +420,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 runtimeWorking
                 && supportsInFlightSteer
                 && !canSteerNow
+                // The notice says the first message runs next. One that couldn't be sent says so itself.
+                && queueContext.blockedMessage?.id !== pendingMessages[0]?.id
             )
             || steerBlockedByTerminalDraft
         )
