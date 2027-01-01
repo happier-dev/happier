@@ -29566,7 +29566,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('keeps exact provider-outcome proof waits pending when tracked activity cannot be provider-verified', async () => {
+    it('keeps a group wait through unverified activity and ends it on a completed Home turn', async () => {
         // The control server sanitizes every classification to the qualified key first.
         const serviceKey = buildQualifiedPluginContributionKey({ pluginId: 'happier.agent.gemini', localId: 'gemini-account' });
         const sourceRevision = 'csr_abcdefghijklmnopqrstuv';
@@ -29735,6 +29735,25 @@ describe('startDaemonSessionControlRuntime', () => {
                 pendingTargetGeneration: 2,
                 pendingTargetCredentialRevision: targetRevision,
             }),
+        ]);
+
+        const sessionId = 'sess-activity-proof-only';
+        const turnId = 'terminal-after-refusal';
+        fetchSessionTurnsProjectionMock.mockResolvedValueOnce({
+            sessionId, turns: [{ turnId, status: 'completed', terminalAt: Date.now() + 1 }],
+        });
+        expect(await controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId, turnId, event: 'task_started',
+        })).toMatchObject({ turnCustody: { status: 'recorded' } });
+        expect(runtimeAuthRecoveryScheduler?.readForSession(sessionId)).toEqual([
+            expect.objectContaining({ status: 'resumed_awaiting_proof' }),
+        ]);
+
+        expect(await controlServerInput?.handleConnectedServiceTurnLifecycle?.({
+            sessionId, turnId, event: 'assistant_message_end', terminalStatus: 'completed',
+        })).toMatchObject({ turnCustody: { status: 'recorded' } });
+        await expect.poll(() => runtimeAuthRecoveryScheduler?.readForSession(sessionId)).toEqual([
+            expect.objectContaining({ status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded' }),
         ]);
     });
 

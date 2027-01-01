@@ -968,9 +968,11 @@ function withRuntimeAuthWaitPresentation(intent: RuntimeAuthRecoveryIntent): Run
   };
 }
 
-/** The Session goes on, so the wait it showed has no check left to wait for. Its proof still settles the attempt. */
+/** A pool retry on the same account keeps its wait until proof, a terminal turn, or Stop. */
 function endShownWait(intent: RuntimeAuthRecoveryIntent, shown: RuntimeAuthRecoveryIntent): RuntimeAuthRecoveryIntent {
-  return shown.lastSettledTransition === 'scheduled' && shown.nextRetryAtMs !== null
+  const movedToAnotherMember = intent.pendingTargetProfileId != null && intent.pendingTargetProfileId !== shown.profileId;
+  const keepSameAccountLimitWait = shown.classification.kind === 'usage_limit' && shown.groupId !== null && !movedToAnotherMember;
+  return !keepSameAccountLimitWait && shown.lastSettledTransition === 'scheduled' && shown.nextRetryAtMs !== null
     ? withRuntimeAuthWaitPresentation(intent) : intent;
 }
 
@@ -2359,19 +2361,33 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return result;
   }
 
-  async cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null> {
-    const cancelKey = (sessionId: string) => this.#scheduler.cancel({
+  async cancel(input: Readonly<{
+    sessionId: string;
+    reason?: 'session_stopped' | 'provider_access_withdrawn';
+    usageLimitOnly?: true;
+  }>): Promise<RuntimeAuthRecoveryIntent | null> {
+    const pendingUsageLimit = (intent: RuntimeAuthRecoveryIntent) =>
+      intent.classification.kind === 'usage_limit' && isPendingRuntimeAuthRecoveryStatus(intent.status);
+    const cancelKey = (sessionId: string, matches?: (intent: RuntimeAuthRecoveryIntent) => boolean) => this.#scheduler.cancel({
       sessionId,
+      matches,
       selectIntent: current => current && input.reason ? { ...current, terminalReason: input.reason } : current,
     });
     let firstCancelled: RuntimeAuthRecoveryIntent | null = null;
-    for (const intent of this.#readForSession(input.sessionId)) {
-      const cancelled = await cancelKey(this.#keyForIntent(intent));
+    const intents = input.usageLimitOnly
+      ? this.#readSessionSnapshot([input.sessionId])(input.sessionId) : this.#readForSession(input.sessionId);
+    for (const intent of intents) {
+      if (input.usageLimitOnly && !pendingUsageLimit(intent)) continue;
+      const cancelled = await cancelKey(this.#keyForIntent(intent), input.usageLimitOnly
+        ? current => current.attemptId === intent.attemptId && pendingUsageLimit(current) : undefined);
       firstCancelled ??= cancelled;
     }
-    const cancelled = firstCancelled ?? await cancelKey(input.sessionId);
-    this.#notifyInputContinuation(input.sessionId,
-      input.reason ? { result: { kind: 'ended', reason: input.reason } } : undefined);
+    const cancelled = firstCancelled ?? (input.usageLimitOnly ? null : await cancelKey(input.sessionId));
+    if (cancelled || !input.usageLimitOnly) {
+      this.#notifyInputContinuation(input.sessionId,
+        input.reason ? { result: { kind: 'ended', reason: input.reason } } : undefined);
+    }
+    if (cancelled) this.wakePendingVisibleEventDrain(input.sessionId);
     return cancelled;
   }
 
@@ -2411,15 +2427,25 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   async settleUsageLimitWaitAfterSessionTurn(input: Readonly<{
     sessionId: string;
-    observedAtMs: number;
     status: 'in_progress' | 'completed' | 'cancelled';
-  }>): Promise<boolean> {
+  }> & (Readonly<{ observedAtMs: number }>
+    | Readonly<{ readTerminalAtMs: (signal: AbortSignal) => Promise<number | null> }>)): Promise<boolean> {
     if (input.status === 'in_progress') return false;
-    const superseded = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'resumed_awaiting_proof'
+    const fromHome = 'readTerminalAtMs' in input;
+    if (fromHome && !this.#recoveryKeysBySessionId.has(input.sessionId)) return false;
+    const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'resumed_awaiting_proof'
       && intent.classification.kind === 'usage_limit'
-      && intent.armedAtMs < input.observedAtMs;
+      && (!fromHome || intent.groupId !== null);
+    const candidates = this.#readSessionSnapshot([input.sessionId])(input.sessionId).filter(eligible);
+    if (candidates.length === 0) return false;
+    const observedAtMs = 'observedAtMs' in input
+      ? input.observedAtMs : await input.readTerminalAtMs(this.#lifetime.signal);
+    if (observedAtMs === null || this.#lifetime.signal.aborted) return false;
+    // The same attempt can be refused again. A delayed terminal report must follow the latest refusal.
+    const superseded = (intent: RuntimeAuthRecoveryIntent) => eligible(intent)
+      && observedAtMs > Math.max(intent.armedAtMs, readRuntimeAuthRecoveryTiming(intent).classificationObservedAtMs);
     let settled = false;
-    for (const intent of this.#readForSession(input.sessionId).filter(superseded)) {
+    for (const intent of candidates.filter(superseded)) {
       const result = await this.#scheduler.cancel({
         sessionId: this.#keyForIntent(intent),
         matches: current => current.attemptId === intent.attemptId && superseded(current),

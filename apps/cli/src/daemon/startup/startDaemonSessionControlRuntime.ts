@@ -10213,6 +10213,26 @@ export async function startDaemonSessionControlRuntime(
       ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
     });
   };
+  const readRecoverySessionTurns = async (sessionId: string, signal: AbortSignal) => {
+    const requester = await readKeptScopedSessionRequester(sessionId);
+    const projection = await (requester ? async () => {
+      const home = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
+      const signed = await readScopedSessionHomeAuthority(home, requester);
+      if (!signed) throw new Error('continued_turn_session_unavailable');
+      const proof = await authorizeScopedSessionRuntimeCall(signed.authority, sessionId, signal);
+      return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl, () => fetchSessionTurnsProjection({
+        token: home.token, sessionId, signal, resolveAuthorizationHeaders: () => proof,
+      }));
+    } : async () => await withSessionAccountContext(sessionId, async (context) => {
+      const result = await withSessionAccountHome(context, () => fetchSessionTurnsProjection({
+        token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId, signal,
+      }));
+      await assertSessionAccountCurrent(sessionId, context);
+      return result;
+    }))();
+    signal.throwIfAborted();
+    return projection?.sessionId === sessionId ? projection : null;
+  };
   const runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler =
     createRuntimeAuthRecoverySchedulerForDaemon({
       activeServerDir: configuration.activeServerDir,
@@ -10235,26 +10255,9 @@ export async function startDaemonSessionControlRuntime(
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
       readLatestTurnAtMs: async (sessionId, signal, event) => {
-        const requester = await readKeptScopedSessionRequester(sessionId);
-        const projection = await (requester ? async () => {
-          const home = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
-          const signed = await readScopedSessionHomeAuthority(home, requester);
-          if (!signed) throw new Error('continued_turn_session_unavailable');
-          const proof = await authorizeScopedSessionRuntimeCall(signed.authority, sessionId, signal);
-          return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl, () => fetchSessionTurnsProjection({
-            token: home.token, sessionId, signal, resolveAuthorizationHeaders: () => proof,
-          }));
-        } : async () => await withSessionAccountContext(sessionId, async (context) => {
-          const result = await withSessionAccountHome(context, () => fetchSessionTurnsProjection({
-            token: context?.bootstrap.credentials.token ?? params.credentials.token, sessionId, signal,
-          }));
-          await assertSessionAccountCurrent(sessionId, context);
-          return result;
-        }))();
-        signal.throwIfAborted();
-        if (projection?.sessionId !== sessionId) return null;
+        const projection = await readRecoverySessionTurns(sessionId, signal);
         let latestTurnAt: number | null = null;
-        for (const turn of projection.turns) {
+        for (const turn of projection?.turns ?? []) {
           if (event === 'started') latestTurnAt = Math.max(latestTurnAt ?? 0, turn.startedAt);
           else if (turn.status === 'completed') latestTurnAt = Math.max(latestTurnAt ?? 0, turn.terminalAt ?? turn.updatedAt);
         }
@@ -19302,8 +19305,10 @@ export async function startDaemonSessionControlRuntime(
         if (input.event === 'foreground_stop_requested') {
           connectedServiceTurnDeferralQueue.recordForegroundStop(input.sessionId);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
-          if (tracked && readScopedSessionAutomaticUsageLimitWait(tracked) !== undefined) {
-            await runtimeAuthRecoveryScheduler.cancel({ sessionId: input.sessionId, reason: 'session_stopped' });
+          if (tracked) {
+            await runtimeAuthRecoveryScheduler.cancel({
+              sessionId: input.sessionId, reason: 'session_stopped', usageLimitOnly: true,
+            });
           }
           return { status: 'foreground_stop_recorded' };
         }
@@ -19491,6 +19496,18 @@ export async function startDaemonSessionControlRuntime(
                     ...(answeredLoan && answeredLoan.groupGeneration !== null
                       ? [{ ...answeredLoan, groupGeneration: answeredLoan.groupGeneration, borrowedPool: true as const }] : []),
                   ],
+                });
+              }
+              if (turnCustody.status === 'recorded' && input.turnId
+                && lifecycleEvent === 'assistant_message_end' && input.terminalStatus === 'completed') {
+                await runtimeAuthRecoveryScheduler.settleUsageLimitWaitAfterSessionTurn({
+                  sessionId: input.sessionId,
+                  status: 'completed',
+                  readTerminalAtMs: async signal => {
+                    const projection = await readRecoverySessionTurns(input.sessionId, signal);
+                    const turn = projection?.turns.find(turn => turn.turnId === input.turnId && turn.status === 'completed');
+                    return turn ? turn.terminalAt ?? turn.updatedAt : null;
+                  },
                 });
               }
             })

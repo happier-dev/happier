@@ -1876,7 +1876,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (stoppedTurnId) requestedStop = { turnId: stoppedTurnId, byPerson: stoppedByPerson || wasTurnStoppedByPerson(stoppedTurnId) };
     params.permissionModeState.messageQueue.discardMatching((prompt, mode) =>
       mode.providerPromptAlreadyResolved === true && prompt.localId?.startsWith(planContinuationInputIdPrefix) === true);
-    const stopNote = params.opts.startedBy === 'daemon' ? (async () => {
+    const stopNote = stoppedByPerson && params.opts.startedBy === 'daemon' ? (async () => {
       try {
         const result = await notifyDaemonConnectedServiceTurnLifecycleFn({
           sessionId: params.session.sessionId,
