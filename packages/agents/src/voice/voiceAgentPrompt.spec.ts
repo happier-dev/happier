@@ -228,9 +228,9 @@ describe('voiceAgentPrompt', () => {
     expect(buildVoiceClientToolAgentPrompt(input)).toMatch(indexLine);
     const policy = buildVoiceRealtimeAttemptPolicy(input).instructions;
     expect(policy).not.toMatch(indexLine);
-    expect(policy).not.toContain('The catalog below');
-    expect(policy).toContain('use searchActionSpecs first instead of guessing');
-    expect(policy).toContain('action_execute with {actionId, input}');
+    expect(policy).not.toContain('This catalog lists');
+    expect(policy).toContain('use searchActionSpecs first');
+    expect(policy).toContain('action_execute({actionId,input})');
     expect(new TextEncoder().encode(policy).byteLength)
       .toBeLessThan(new TextEncoder().encode(buildVoiceClientToolAgentPrompt(input)).byteLength);
   });
@@ -492,8 +492,8 @@ describe('voiceAgentPrompt', () => {
       sessionIdPlaceholder: '{{sessionId}}',
     });
 
-    expect(localPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
-    expect(localPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
+    expect(localPrompt).toContain('Discover opaque IDs without asking the person');
+    expect(localPrompt).toContain('Prefer sessionTitle when accepted');
     expect(localPrompt).toContain('first call openSession with that name as sessionTitle');
     expect(localPrompt).toContain('Copy the Session name exactly as spoken');
     const codingToolkitPrompt = buildLocalVoiceAgentSystemPrompt({ sessionId: 's1', actionTransport: 'mcp' });
@@ -502,14 +502,14 @@ describe('voiceAgentPrompt', () => {
 
     expect(localPrompt).toContain(VOICE_SEND_BOUND_SESSION_GUIDANCE);
     expect(localPrompt).toContain('Only include arguments you know from the active session');
-    expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
+    expect(localPrompt).toContain('Speak human-readable Session, Machine, workspace, backend and model labels');
     expect(localPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');
 
-    expect(clientToolPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
-    expect(clientToolPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
+    expect(clientToolPrompt).toContain('Discover opaque IDs without asking the person');
+    expect(clientToolPrompt).toContain('Prefer sessionTitle when accepted');
     expect(clientToolPrompt).not.toContain('openSession');
     expect(clientToolPrompt).not.toContain('setPrimaryActionSession');
-    expect(clientToolPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');
+    expect(clientToolPrompt).toContain('Speak human-readable Session, Machine, workspace, backend and model labels');
     expect(clientToolPrompt).toContain('for the already selected Session, say "the session" without repeating its full title');
   });
 
