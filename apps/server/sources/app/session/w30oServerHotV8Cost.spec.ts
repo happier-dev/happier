@@ -1,3 +1,7 @@
+import {
+    ENCRYPTED_DATA_KEY_OTHER_TAG,
+    XWING_BOX_V1_OVERHEAD_BYTES,
+} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { initEncrypt } from '@/modules/encrypt';
 
@@ -127,9 +131,12 @@ describe('W30-O hot-path V8 CPU & narrow-select cost contracts', () => {
                 recipientAccountId: 'acc-1',
                 sourceMemberKey: 'member-1',
             };
+            // Storage treats the contents as opaque and validates the envelope shape.
+            const opaqueEnvelope = Buffer.alloc(XWING_BOX_V1_OVERHEAD_BYTES + 1, 7);
+            opaqueEnvelope[0] = ENCRYPTED_DATA_KEY_OTHER_TAG;
             const stored = {
-                t: 'encrypted' as const,
-                c: Buffer.alloc(128, 7).toString('base64'),
+                t: 'encrypted-other' as const,
+                c: opaqueEnvelope.toString('base64'),
             };
 
             for (let i = 0; i < 30; i += 1) {
