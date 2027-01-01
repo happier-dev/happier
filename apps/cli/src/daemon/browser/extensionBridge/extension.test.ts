@@ -1438,7 +1438,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(payload.errors[0]?.text).toContain('ReferenceError: boom');
     expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
 
-    // Navigation clears stored errors
+    // Navigation clears stored errors, but capture can still find a failed request in the page.
     mock.emitTabUpdated(30, { status: 'loading' });
     mock.postedNativeMessages.length = 0;
     await controller.triggerActiveTabCapture({
@@ -1449,6 +1449,28 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       (m) => (m as Record<string, unknown>).kind === 'capture_submit',
     ) as Record<string, unknown>;
     expect((afterNav.payload as { errors: unknown[] }).errors).toHaveLength(0);
+
+    const bridge = createExtensionCdpControlTransport();
+    try {
+      bridge.subscribeCaptures(capture => { captureBrowserContext(redactExtensionBridgeCapturePayload(capture)); });
+      await expect(bridge.handleCaptureSubmit(afterNav)).resolves.toMatchObject({
+        captured: false,
+        errorCode: 'capture_console_empty',
+      });
+
+      mock.chrome.scripting.executeScript.mockResolvedValueOnce([{
+        result: { kind: 'console', errors: [{ source: 'resource', text: 'HTTP 500 /data' }] },
+      }]);
+      mock.postedNativeMessages.length = 0;
+      await controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' });
+      const failedRequest = mock.postedNativeMessages.find(
+        (m) => (m as Record<string, unknown>).kind === 'capture_submit',
+      );
+      await expect(bridge.handleCaptureSubmit(failedRequest)).resolves.toEqual({ captured: true });
+    } finally {
+      bridge.dispose();
+      controller.disconnect();
+    }
   });
 
   it('catches drag-in attachDebuggerToTab rejection without throwing unhandled rejection', async () => {

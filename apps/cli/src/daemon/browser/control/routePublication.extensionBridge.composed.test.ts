@@ -1816,6 +1816,16 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }),
       );
 
+      const before = clientRpcCalls.length;
+      await expect(extensionBridge.handleCaptureSubmit({
+        kind: 'capture_submit', mode: 'console', destination: 'active_session',
+        url: 'https://app.example.com/first', title: 'First Session', payload: { kind: 'console', errors: [] },
+      })).resolves.toEqual({
+        captured: false, errorCode: 'capture_console_empty', error: 'Happier saw no console errors on this page.',
+      });
+      expect(clientRpcCalls).toHaveLength(before);
+      expect(stagedMessages).toEqual([]);
+
       // Switching the App route supplies the new Session at the next capture.
       clientRpcCalls.length = 0;
       activeRouteSessionId = 'sess-next-active-route';

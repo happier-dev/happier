@@ -90,7 +90,11 @@ export function captureBrowserContext(
           return text(error.text) || text(error.message);
         }).filter(Boolean)
         : [];
-      summary('browserConsoleSummary', lines.join('\n') || text(facts.text), facts.errorsTruncated === true);
+      const consoleText = lines.join('\n') || text(facts.text);
+      if (!consoleText) {
+        throw new ExtensionBridgeTransportError('capture_console_empty', 'Happier saw no console errors on this page.');
+      }
+      summary('browserConsoleSummary', consoleText, facts.errorsTruncated === true);
       break;
     }
   }

@@ -553,6 +553,62 @@ it.each(['local', 'session'] as const)('u65: lets a person Connect after a faile
   } finally { closePopup(); controller.disconnect(); }
 });
 
+it('shows why an empty console capture leaves the Session draft alone', async () => {
+  const mock = createMockChrome();
+  const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  mock.chrome.tabs.query.mockResolvedValue([tab]);
+  mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
+    const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
+    const result = vm.runInNewContext(`(${func.toString()})(...${JSON.stringify(args)})`, {
+      window: {}, document: { title: tab.title, body: {}, querySelectorAll: () => [] },
+      location: { href: tab.url }, performance: { getEntriesByType: () => [] },
+    });
+    return [{ result }];
+  });
+  const bridge = createExtensionCdpControlTransport();
+  const draft: Array<ReturnType<typeof buildBrowserCaptureComposerAttachment>> = [];
+  bridge.subscribeCaptures(capture => {
+    const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
+    draft.push(buildBrowserCaptureComposerAttachment(context, 'capture-test', 'Browser capture'));
+  });
+  mock.nativePort.postMessage.mockImplementation(message => {
+    if (!message || typeof message !== 'object' || !('requestId' in message)
+      || !('kind' in message) || message.kind !== 'capture_submit') return;
+    // The test replaces the native process boundary; the daemon decides whether to deliver.
+    void bridge.handleCaptureSubmit(message).then(result => {
+      mock.emitNativeMessage({
+        kind: 'capture_ack', requestId: message.requestId, ok: result.captured, ...result,
+      });
+    });
+  });
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  let closePopup = () => {};
+  try {
+    await controller.init();
+    await mock.sendPopupMessage({ kind: 'popup_connect' });
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    closePopup = await mountPreferencePopup(mock);
+    const feedback = document.getElementById('feedbackText');
+    document.getElementById('captureTabBtn')!.click();
+    await vi.waitFor(() => expect(feedback?.textContent).toBe('Sent to Happier.'));
+    expect(draft).toHaveLength(1);
+    const before = [...draft];
+
+    const consoleButton = document.getElementById('captureConsoleBtn') as HTMLButtonElement;
+    expect(consoleButton.disabled).toBe(false);
+    consoleButton.click();
+    await vi.waitFor(() => expect(feedback?.textContent).toBe('Happier saw no console errors on this page.'));
+    expect(draft).toEqual(before);
+    expect(consoleButton.disabled).toBe(false);
+  } finally {
+    closePopup();
+    controller.disconnect();
+    bridge.dispose();
+  }
+});
+
 describe('toolbar element capture handoff', () => {
   it.each([
     { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },

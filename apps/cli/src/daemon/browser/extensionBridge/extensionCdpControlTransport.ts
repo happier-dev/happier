@@ -38,6 +38,7 @@ export type ExtensionBridgeErrorCode =
   | 'request_timeout'
   | 'request_aborted'
   | 'bridge_command_failed'
+  | 'capture_console_empty'
   | 'capture_page_unavailable'
   | 'capture_target_unavailable'
   | 'runtime_action_disabled';
