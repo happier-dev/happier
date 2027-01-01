@@ -1,6 +1,5 @@
 import type { NonPersonAcceptanceActorV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
@@ -693,14 +692,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                             options?.onIssued?.();
                         } }, consumeReceipt));
                     }
-                    // Binary and framed uploads return finite acknowledgements. Other scoped mutations can stream their reply.
-                    const contentType = mutation && transport.leaseId && !consumeReceipt
-                        ? new Headers(requestInit?.headers).get('Content-Type') : null;
-                    const upload = contentType === 'application/octet-stream' || contentType === ARTIFACT_UPLOAD_CONTENT_TYPE_V1
-                        || contentType === DISCUSSION_UPLOAD_CONTENT_TYPE_V1;
+                    // A JSON answer is finite: read it while this request still holds its connection, which closes below.
+                    // Streamed answers (`application/x-ndjson`) go to the caller unread.
                     const readAnswer: ((response: Response) => Promise<T | Response>) | undefined = consumeReceipt
-                        ?? (upload
-                            ? async response => response.body === null ? response : bufferReadLifetimeResponse(response)
+                        ?? (mutation && transport.leaseId
+                            ? async response => response.body !== null
+                                && response.headers.get('Content-Type')?.toLowerCase().startsWith('application/json')
+                                ? bufferReadLifetimeResponse(response) : response
                             : undefined);
                     const response = noteHomeAnswer(readAnswer
                         ? await endpointRequest(path, requestInit, options, readAnswer)
