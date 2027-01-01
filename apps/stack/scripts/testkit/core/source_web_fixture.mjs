@@ -69,6 +69,10 @@ export async function prepareFiniteSourceWebFixture({
   // The tiny app still goes through the real source asset generators.
   await mkdir(join(repoDir, 'apps/ui/sources/text'), { recursive: true });
   await writeFile(join(repoDir, 'apps/ui/sources/text/_all.ts'), 'export const DEFAULT_LANGUAGE = "en"; export const SUPPORTED_LANGUAGE_CODES = ["en"] as const;');
+  if (!includeBundledPluginSources) {
+    await mkdir(join(repoDir, 'packages/plugins/design/src/registry'), { recursive: true });
+    await writeFile(join(repoDir, 'packages/plugins/design/src/registry/illustrations.json'), '{"items":[]}');
+  }
   const pluginRoot = join(repoDir, 'packages/plugins/source-web-fixture');
   await mkdir(join(pluginRoot, 'src'), { recursive: true });
   await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({ name: pluginName, version: '0.0.0',

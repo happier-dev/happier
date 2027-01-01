@@ -135,6 +135,7 @@ const localeFixture = async (t, prefix) => {
     await put(join(uiPackageDir, 'package.json'), '{"name":"@fixture/ui","type":"module"}');
     await put(join(uiPackageDir, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
     await put(join(uiPackageDir, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
+    await put(fixture.path('packages/plugins/design/src/registry/illustrations.json'), '{"items":[]}');
     const publish = async value => {
         await put(join(uiPackageDir, 'sources/text/translations/fr.ts'), `export const fr = { greeting: ${JSON.stringify(value)} };`);
         return prepareLocaleAssets({ uiPackageDir });
@@ -399,14 +400,14 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     const red = await make('red');
     const green = await make('green');
     const changed = await make('changed', 'deux');
-    assert.match(await run(await make('baseline-red'), undefined, 'baseline RED'), /compiled=9 reused=0/);
-    assert.match(await run(await make('baseline-green'), undefined, 'baseline GREEN'), /compiled=9 reused=0/);
-    assert.match(await run(red, capture, 'paired RED'), /compiled=9 reused=0/);
+    assert.match(await run(await make('baseline-red'), undefined, 'baseline RED'), /compiled=10 reused=0/);
+    assert.match(await run(await make('baseline-green'), undefined, 'baseline GREEN'), /compiled=10 reused=0/);
+    assert.match(await run(red, capture, 'paired RED'), /compiled=10 reused=0/);
     await rm(red.fixture.root, { recursive: true, force: true });
-    assert.match(await run(green, { ...capture, retain: false }, 'paired GREEN'), /compiled=0 reused=9/);
-    assert.match(await run(changed, { ...capture, retain: false }, 'changed translation'), /compiled=2 reused=7/);
+    assert.match(await run(green, { ...capture, retain: false }, 'paired GREEN'), /compiled=0 reused=10/);
+    assert.match(await run(changed, { ...capture, retain: false }, 'changed translation'), /compiled=2 reused=8/);
     assert.match(await run(await make('new-install'), { ...capture, retain: false, installIdentity: 'new-install' },
-        'changed installation'), /compiled=9 reused=0/);
+        'changed installation'), /compiled=10 reused=0/);
     for (const view of [green, changed]) assert.equal((await view.bundles()).length, 2);
     assert.notDeepEqual(await green.bundles(), await changed.bundles());
 
@@ -422,24 +423,24 @@ test('exact source asset preparation reuses unchanged outputs after retiring the
     const workerPaths = publicWorkers.map(path => join(green.uiPackageDir, path));
     const workerTimes = await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs));
 
-    assert.match(await run(green, undefined, 'full to Node only', false), /compiled=0 reused=5/);
+    assert.match(await run(green, undefined, 'full to Node only', false), /compiled=0 reused=6/);
     assert.ok(pairedReferencesExist.every(Boolean), 'paired reuse materializes its referenced bundles');
     assert.deepEqual(record(green).outputPaths.toSorted(), sourceOutputs(green).toSorted());
     assert.deepEqual(await Promise.all(workerPaths.map(async path => (await stat(path)).mtimeMs)), workerTimes);
     for (const asset of record(green).assetPaths) assert.ok((await stat(asset)).isFile());
-    assert.match(await run(green, undefined, 'Node only to full'), /compiled=0 reused=9/);
+    assert.match(await run(green, undefined, 'Node only to full'), /compiled=0 reused=10/);
 
     const workerEntry = join(green.uiPackageDir, 'sources/components/atmosphere/atmosphere.worker.ts');
     await green.put(workerEntry, 'globalThis.workerMarker = 2;');
-    assert.match(await run(green, undefined, 'Node only after browser worker edit', false), /compiled=0 reused=5/);
-    assert.match(await run(green, undefined, 'full after browser worker edit'), /compiled=1 reused=8/);
+    assert.match(await run(green, undefined, 'Node only after browser worker edit', false), /compiled=0 reused=6/);
+    assert.match(await run(green, undefined, 'full after browser worker edit'), /compiled=1 reused=9/);
     assert.match(await readFile(join(green.uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorker), 'utf8'), /workerMarker=2/);
 
     const nodeOnly = await make('cold-node-only');
-    assert.match(await run(nodeOnly, undefined, 'cold Node only', false), /compiled=5 reused=0/);
+    assert.match(await run(nodeOnly, undefined, 'cold Node only', false), /compiled=6 reused=0/);
     for (const path of publicWorkers) await assert.rejects(stat(join(nodeOnly.uiPackageDir, path)), { code: 'ENOENT' });
     for (const path of sourceOutputs(nodeOnly)) assert.ok((await stat(path)).isFile());
-    assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=5/);
+    assert.match(await run(nodeOnly, undefined, 'first full after cold Node only'), /compiled=4 reused=6/);
 });
 
 test('native locale packs exclude protocol schema runtime and zod closures', async t => {

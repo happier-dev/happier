@@ -10,6 +10,7 @@ import { DESIGN_ILLUSTRATIONS_SOURCE } from '../../../../packages/plugins/design
 
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { readDesignIllustrationsCatalogText } from './readDesignIllustrationsCatalog';
 
 export const APP_HAPPIER_COMMUNITY_SOURCE = createHappierCommunitySourceV1(resolveBuildCatalogServiceUrl());
 
@@ -34,10 +35,10 @@ const appIllustrationsSource = createPluginRegistrySourceDescriptorV1({
     suppliers: [],
 });
 const appIllustrationsContent: RegistryFetchContextV1['packageContent'] = {
-    read: async () => {
-        const { default: catalog } = await import('../../../../packages/plugins/design/src/registry/illustrations.json');
-        return { text: JSON.stringify(catalog), fetchedAt: 0 };
-    },
+    read: async () => ({
+        text: await readDesignIllustrationsCatalogText(),
+        fetchedAt: 0,
+    }),
 };
 
 export function appRegistryPackageContent(source: RegistrySourceDescriptorV1): RegistryFetchContextV1['packageContent'] {

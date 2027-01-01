@@ -352,6 +352,7 @@ async function collectSourceComponentBuildInputs({ repoDir, component, includeAu
         ...(component === 'expo' ? [
           'patches',
           'apps/browser-extension/tabGroupStatus.js',
+          'packages/plugins/design/src/registry/illustrations.json',
         ] : []),
         // This collector imports the generator's path owner even when the
         // component closure does not otherwise include CLI tooling.
