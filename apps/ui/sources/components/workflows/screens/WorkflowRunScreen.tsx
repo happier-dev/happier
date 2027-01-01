@@ -148,6 +148,7 @@ import {
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
+import { useRunUseAgain } from '../run/useRunUseAgain';
 import { useSaveRunAsSkill } from '../run/useSaveRunAsSkill';
 import { useWorkflowTestFilm } from '../run/useWorkflowTestFilm';
 import type { WorkflowTestFilmInput } from '../run/WorkflowTestFilmSection';
@@ -2851,6 +2852,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const saveAsWorkflow = React.useCallback(() => openSavedRunDraft({
         run: summary, definition: visibleDefinition, acceptedContext: visibleAcceptedContext,
     }), [openSavedRunDraft, summary, visibleDefinition, visibleAcceptedContext]);
+    const useAgain = useRunUseAgain(contentBelongsToActiveScope && summary && isTerminalWorkflowRunState(summary.state) ? detail ?? null : null,
+        accountLifetime?.scope ?? null);
     const saveAsSkill = useSaveRunAsSkill({
         runId, title: runTitle.title, accountLifetime, acceptedContext: visibleAcceptedContext,
         // Until the Run has been read, it isn't known whether it can be one. A failed or cancelled one shows no way to do it.
@@ -3454,6 +3457,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : () => { void saveAsWorkflow(); }}
                 saveAsWorkflowPending={false}
                 saveAsSkill={saveAsSkill.action}
+                useAgain={useAgain}
                 onStartReviewedNewRun={whenEvidenceConfirmed(visibleAcceptedContext !== null
                     && selectedInvocationId !== null
                     && selectedRecovery?.canStartReviewedNewRun === true

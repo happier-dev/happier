@@ -131,6 +131,8 @@ export const zhHansCrews = {
     },
     staysBehind: "留在会话中",
     staysBehindConversation: "对话内容",
+    staysBehindRun: "留在此次运行中",
+    staysBehindRunWork: "提示词和回答",
     staysBehindPlacement: "电脑和文件夹",
     agentsLeftOut: ({ count }) => `有 ${count} 个智能体不在此小队中`,
     agentsLeftOutHint: "你无法使用它们原来的角色。请在下方用其他角色重新添加。",

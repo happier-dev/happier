@@ -75,7 +75,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { publishLaunchProfileForShare } from './publishLaunchProfileForShare';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -91,6 +90,7 @@ import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useProfilesCollection, useSavedPresetOffline, type ProfilesCollection } from './useProfilesCollection';
+import { draftSourceFact, draftSourceHref, type DraftSource } from '@/components/profiles/draftSource';
 import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
 import { LaunchProfileSaveNotice } from './LaunchProfileSaveNotice';
@@ -100,7 +100,7 @@ import { createHappierCollectionDraftTitleStore, type HappierCollectionDraftTitl
 export type ProfileDetailTarget =
     | Readonly<{ kind: 'profile'; profileId: string }>
     | Readonly<{ kind: 'draft'; cloneFrom: string | null; fromDraftId?: string | null; fromDraftScope?: ServerAccountScope | null;
-        fromSessionId?: string | null; fromTeam?: TeamAddress | null }>;
+        fromSessionId?: string | null; fromRunId?: string | null; fromTeam?: TeamAddress | null }>;
 
 type MigrationView = 'review' | 'conflict' | null;
 
@@ -181,8 +181,9 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const { target } = props;
     const fromDraftId = target.kind === 'draft' ? target.fromDraftId : null;
     const fromSessionId = target.kind === 'draft' ? target.fromSessionId : null;
+    const fromRunId = target.kind === 'draft' ? target.fromRunId : null;
     const fromTeam = target.kind === 'draft' ? target.fromTeam : null;
-    const addressedDraft = Boolean(fromDraftId || fromSessionId || fromTeam);
+    const addressedDraft = Boolean(fromDraftId || fromSessionId || fromRunId || fromTeam);
     const teamReturnHref = fromTeam ? teamSharedKindPath(fromTeam, 'presets') : undefined;
     const focusedScope = useAccountSettingsScope(!addressedDraft);
     const fromDraftScope = target.kind === 'draft' ? target.fromDraftScope : null;
@@ -191,7 +192,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
     const credentialLifetime = binding && (fromTeam || areServerAccountScopesEqual(binding.scope, fromDraftScope)) ? binding : null;
     const scope = addressedDraft ? credentialLifetime?.scope ?? null : focusedScope;
     const sourceId = target.kind === 'draft' ? target.cloneFrom : target.profileId;
-    const { draft, discard, retrySession } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, scope,
+    const { draft, discard, retrySource } = useLaunchProfileEditorDraft({ enabled: true, fromDraftId, fromSessionId, fromRunId, scope,
         cloneFrom: sourceId, saveAsBuiltin: target.kind === 'profile' });
     const saved = target.kind === 'profile' ? collection.resolveProfile(target.profileId) : null;
     const [dirtyProfile, setDirtyProfile] = React.useState<{ profile: AiLaunchProfile; scope: ServerAccountScope | null } | null>(null);
@@ -229,7 +230,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
             copy={reason === 'session-start-unavailable' ? { title: t('profilesPage.readFailedTitle'), body: t('crews.useAgainPresetUnavailable') }
                 : target.kind === 'profile' && reason === 'profile-not-found' ? presentArtifactGone() : undefined}
             backHref={teamReturnHref} onRetry={!scope || reason === 'session-start-unavailable' ? undefined
-                : reason === 'session-unavailable' ? async () => retrySession() : () => refreshProfileCatalog(scope)} />;
+                : reason === 'session-unavailable' ? async () => retrySource() : () => refreshProfileCatalog(scope)} />;
     }
     return <ProfileDetail key={profile.id} profile={profile} isDraft={draft.status === 'ready'}
         isDirty={dirtyProfile?.profile.id === profile.id && areServerAccountScopesEqual(dirtyProfile.scope, scope)}
@@ -238,7 +239,7 @@ function EditableProfileDetailScreen(props: ProfileDetailScreenProps) {
         folderChanged={draft.status === 'ready' && draft.folderChanged}
         sourcePresetName={draft.status === 'ready' ? draft.sourcePresetName : undefined}
         staysBehind={draft.status === 'ready' ? draft.removed : undefined}
-        fromSession={draft.status === 'ready' ? draft.fromSession : undefined}
+        madeFrom={draft.status === 'ready' ? draft.madeFrom : undefined}
         legacyCloneSource={draft.status === 'ready' ? draft.legacyCloneSource : undefined}
         collection={collection} onDiscardDraft={discard} fromDraftId={fromDraftId} credentialLifetime={credentialLifetime}
         fromTeamId={fromTeam?.teamId} teamReturnHref={teamReturnHref}
@@ -318,10 +319,10 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     folderChanged?: boolean;
     sourcePresetName?: string;
-    /** What a draft made from a Session left with it. */
+    /** What a draft made from a Session or Run left with it. */
     staysBehind?: readonly PortableStartOmissionV1[];
-    /** The Session a draft was made from. */
-    fromSession?: Readonly<{ sessionId: string; name: string }>;
+    /** The Session or Run a draft was made from. */
+    madeFrom?: DraftSource;
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     collection: ProfilesCollection;
     onDiscardDraft(): void;
@@ -677,8 +678,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         <ProfileDetailHeader
             identity={offline || viewOnly ? null : identity}
             sourcePresetName={props.sourcePresetName}
-            fromSession={props.fromSession}
-            onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: accountScope?.serverId }) as never)}
+            madeFrom={props.madeFrom}
+            onOpenSource={source => router.push(draftSourceHref(source, accountScope?.serverId))}
             onCancel={isDraft ? cancel : undefined}
             onOwnerChange={isDraft && !props.fromDraftId && isLaunchProfileV2(profile) ? setCreateOwner : undefined}
             owner={createOwner}
@@ -703,7 +704,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         ) : null}
         {removed ? <SurfaceStateCard testID="settings.profiles.detail.notFound" kind="unavailable"
             title={t('profilesPage.notFoundTitle')} reason={t('profilesPage.notFoundDescription')} /> : null}
-        {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" removed={props.staysBehind} /> : null}
+        {isDraft && props.staysBehind ? <StaysBehindNotice testID="settings.profiles.draft.staysBehind" from={props.madeFrom} removed={props.staysBehind} /> : null}
         {openApproval ? (
             <ActionApprovalPendingNotice testID="settings.profiles.detail.approval"
                 message={t('secrets.catalog.approvalPending')} onOpenApproval={openApproval} />
@@ -756,8 +757,8 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     serverId: string | null;
     builtIn: boolean;
     sourcePresetName?: string;
-    fromSession?: Readonly<{ sessionId: string; name: string }>;
-    onOpenSession: (sessionId: string) => void;
+    madeFrom?: DraftSource;
+    onOpenSource: (source: DraftSource) => void;
     nameStore: HappierCollectionDraftTitleStore;
     collection: ProfilesCollection;
     dirty: boolean;
@@ -770,7 +771,8 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
     crewUsage: string | null;
     lastUsed: boolean;
 }>) {
-    const { profile, collection, identity, fromSession } = props;
+    const { profile, collection, identity, madeFrom } = props;
+    const source = madeFrom && draftSourceFact(madeFrom);
     const typedName = props.nameStore.useTitle().trim();
     const legacy = profile as AIBackendProfile;
     const title = typedName
@@ -783,8 +785,7 @@ const ProfileDetailHeader = React.memo(function ProfileDetailHeader(props: Reado
         { key: 'draft', text: t('crews.notSavedYet') },
         ...(props.sourcePresetName ? [{ key: 'source', text: t('profilesPage.fromInNewSession', { name: props.sourcePresetName }),
             testID: 'settings.profiles.detail.source' }] : []),
-        ...(fromSession ? [{ key: 'fromSession', text: t('crews.fromNamedSession', { name: fromSession.name }),
-            testID: 'settings.profiles.detail.fromSession', onPress: () => props.onOpenSession(fromSession.sessionId) }] : []),
+        ...(madeFrom && source ? [{ ...source, testID: `settings.profiles.detail.${source.key}`, onPress: () => props.onOpenSource(madeFrom) }] : []),
     ] : [
         { key: 'summary', text: props.profileFacts, testID: 'settings.profiles.detail.summary' },
         ...(status ? [{ key: 'status', text: status }] : []),

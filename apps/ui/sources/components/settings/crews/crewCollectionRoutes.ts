@@ -12,6 +12,11 @@ export function newCrewRoute(): string {
     return `${CREWS_COLLECTION_ROOT}/${NEW_CREW_SEGMENT}`;
 }
 
+/** Opens an unsaved Crew from the agents of a Workflow Run. */
+export function newCrewFromRunHref(runId: string, serverId: string): Href {
+    return { pathname: newCrewRoute(), params: { fromRun: runId, serverId } } as Href;
+}
+
 export function crewSettingsHref(pathname: string, serverId?: string): Href {
     return (serverId ? { pathname, params: { serverId } } : pathname) as Href;
 }

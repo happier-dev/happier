@@ -131,6 +131,8 @@ export const deCrews = {
     },
     staysBehind: "Bleibt bei der Session",
     staysBehindConversation: "Das Gespräch",
+    staysBehindRun: "Bleibt bei der Ausführung",
+    staysBehindRunWork: "Anweisungen und Antworten",
     staysBehindPlacement: "Computer und Ordner",
     agentsLeftOut: ({ count }) => count === 1 ? "1 Agent ist nicht in dieser Crew" : `${count} Agenten sind nicht in dieser Crew`,
     agentsLeftOutHint: "Die bisherige Rolle steht dir nicht zur Verfügung. Füge sie unten mit einer anderen hinzu.",

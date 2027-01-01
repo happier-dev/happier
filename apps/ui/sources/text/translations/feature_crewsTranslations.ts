@@ -135,6 +135,8 @@ export const enCrews = {
     },
     staysBehind: 'Stays with the session',
     staysBehindConversation: 'The conversation',
+    staysBehindRun: 'Stays with the run',
+    staysBehindRunWork: 'Prompts and answers',
     staysBehindPlacement: 'Computer and folder',
     agentsLeftOut: ({ count }: { count: number }) => count === 1 ? '1 agent isn’t in this crew' : `${count} agents aren’t in this crew`,
     agentsLeftOutHint: 'You can’t use the role they had. Add them below with another one.',

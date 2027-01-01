@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
-import { prepareSessionCrewDraft, readSessionCrewOrigin, readSessionCrewTitle } from '@/components/sessions/work/prepareSessionCrewDraft';
+import { prepareSessionCrewDraft, prepareUnsavedCrewCopy, readSessionCrewOrigin, readSessionCrewTitle } from '@/components/sessions/work/prepareSessionCrewDraft';
+import { projectRunCrewDraft, runDraftName } from '@/components/workflows/run/projectRunSetup';
+import { useRunDraftSource } from '@/components/workflows/run/useRunDraftSource';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -18,21 +20,32 @@ import { createCrewDraftSeed, type OpenedCrewDraft } from './useOpenCrewDraft';
 type Restored = Readonly<{ status: 'loading' }> | Readonly<{ status: 'ready'; draft: OpenedCrewDraft }>
     | Readonly<{ status: 'unavailable'; title: string; reason?: string; retry: () => void }>;
 
-/** After a reload the unsaved draft is gone; the address still names its Session, so it is made from that Session again. */
-export function useCrewDraftFromSession({ sessionId, scope, api, ready }: Readonly<{
-    sessionId: string | null; scope: ServerAccountScope | null; api: Pick<CrewEditorActions, 'get'>; ready: boolean;
+/** The unsaved Crew of the Session or Run its address names: after a reload it is made from that Session again. */
+export function useCrewDraftFromSource({ sessionId, runId, scope, api, ready }: Readonly<{
+    sessionId: string | null; runId: string | null; scope: ServerAccountScope | null; api: Pick<CrewEditorActions, 'get'>; ready: boolean;
 }>): Restored {
     const [made, setMade] = React.useState<Readonly<{ draft: OpenedCrewDraft }> | Readonly<{ failure: string }> | null>(null);
     const [attempt, again] = React.useReducer((value: number) => value + 1, 0);
-    // Once made, the draft belongs to the person: the Session no longer changes it.
-    const wanted = scope && ready && sessionId && !(made && 'draft' in made) ? sessionId : '';
+    // Once made, the draft belongs to the person: its source no longer changes it.
+    const open = scope && ready && !(made && 'draft' in made);
+    const wanted = open && sessionId ? sessionId : '';
+    const run = useRunDraftSource(open ? runId : null, scope);
     const hydration = useHydrateSession(wanted, 'crews.draftFromSession', { serverId: scope?.serverId, hydrateMessages: false });
     const session = useSession(wanted, scope?.serverId);
-    const loaded = wanted !== '' && hydration.kind === 'available' && session !== null;
+    const loaded = run.detail !== undefined || wanted !== '' && hydration.kind === 'available' && session !== null;
 
     const make = useEventCallback(async (signal: AbortSignal) => {
-        if (!scope || !session) return;
+        if (!scope) return;
         try {
+            if (run.detail) {
+                const crew = projectRunCrewDraft(run.detail, scope.accountId);
+                const copy = crew && await prepareUnsavedCrewCopy(crew, scope, signal);
+                if (signal.aborted) return;
+                setMade(copy ? { draft: createCrewDraftSeed(copy.draft, { runId: run.detail.run.id, name: runDraftName(run.detail) }, copy.portability) }
+                    : { failure: t('crews.draftUnavailable') });
+                return;
+            }
+            if (!session) return;
             const roles = readSessionRolesV1(readSessionOwnerMetadataView(session));
             const origin = readSessionCrewOrigin(roles);
             const saved = origin ? await api.get(origin.crewId) : null;
@@ -56,6 +69,7 @@ export function useCrewDraftFromSession({ sessionId, scope, api, ready }: Readon
 
     if (made && 'draft' in made) return { status: 'ready', draft: made.draft };
     if (made) return { status: 'unavailable', title: made.failure, retry: () => { setMade(null); again(); } };
+    if (run.failed) return { status: 'unavailable', title: t('crews.draftUnavailable'), retry: run.retry };
     if (wanted && hydration.kind === 'missing') return { status: 'unavailable', title: t('crews.draftUnavailable'),
         ...(hydration.cause === 'not_found' ? { reason: t('errors.sessionNotFound') } : {}), retry: hydration.retry };
     return { status: 'loading' };

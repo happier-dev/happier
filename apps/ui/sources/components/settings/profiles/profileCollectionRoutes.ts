@@ -32,6 +32,12 @@ export function newProfileFromSessionRoute(sessionId: string, scope: ServerAccou
     return `${newProfileRoute()}?${query}`;
 }
 
+/** Opens an unsaved Account Preset from the setup a Workflow Run was started with. */
+export function newProfileFromRunRoute(runId: string, scope: ServerAccountScope): string {
+    const query = new URLSearchParams({ fromRun: runId, draftServerId: scope.serverId, draftAccountId: scope.accountId });
+    return `${newProfileRoute()}?${query}`;
+}
+
 export type ProfileCollectionSelection =
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'draft' }>

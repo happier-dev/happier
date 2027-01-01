@@ -131,6 +131,8 @@ export const plCrews = {
     },
     staysBehind: "Zostaje w sesji",
     staysBehindConversation: "Rozmowa",
+    staysBehindRun: "Zostaje w przebiegu",
+    staysBehindRunWork: "Polecenia i odpowiedzi",
     staysBehindPlacement: "Komputer i folder",
     agentsLeftOut: ({ count }) => count === 1 ? "1 agenta nie ma w tej załodze" : `${count} agentów nie ma w tej załodze`,
     agentsLeftOutHint: "Nie możesz użyć ich dotychczasowej roli. Dodaj ich poniżej z inną.",

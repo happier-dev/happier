@@ -131,6 +131,8 @@ export const caCrews = {
     },
     staysBehind: "Es queda a la sessió",
     staysBehindConversation: "La conversa",
+    staysBehindRun: "Es queda a l’execució",
+    staysBehindRunWork: "Instruccions i respostes",
     staysBehindPlacement: "Ordinador i carpeta",
     agentsLeftOut: ({ count }) => count === 1 ? "1 agent no és en aquest equip" : `${count} agents no són en aquest equip`,
     agentsLeftOutHint: "No pots fer servir el rol que tenien. Afegeix-los a sota amb un altre.",

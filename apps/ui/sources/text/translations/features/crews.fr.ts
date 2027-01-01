@@ -131,6 +131,8 @@ export const frCrews = {
     },
     staysBehind: "Reste dans la session",
     staysBehindConversation: "La conversation",
+    staysBehindRun: "Reste dans l’exécution",
+    staysBehindRunWork: "Consignes et réponses",
     staysBehindPlacement: "Ordinateur et dossier",
     agentsLeftOut: ({ count }) => count === 1 ? "1 agent n’est pas dans cette équipe" : `${count} agents ne sont pas dans cette équipe`,
     agentsLeftOutHint: "Vous ne pouvez pas utiliser leur rôle. Ajoutez-les ci-dessous avec un autre.",

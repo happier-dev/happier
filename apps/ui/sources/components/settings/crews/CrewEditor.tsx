@@ -18,6 +18,7 @@ import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
 import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
+import { draftSourceFact, type DraftSource } from '@/components/profiles/draftSource';
 import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
@@ -64,7 +65,7 @@ import { crewCopiesInUse, type PreparedPortableCrewDraft } from './preparePortab
 import type { CrewEditorActions } from './crewEditorActions';
 import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
-import type { CrewDraftPortability, CrewSourceSession } from './useOpenCrewDraft';
+import type { CrewDraftPortability } from './useOpenCrewDraft';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
 import { useCrewRowMove } from './useCrewRowMove';
@@ -98,11 +99,11 @@ type CrewEditorProps = Readonly<{
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
     /** A later version of that listing. This Crew keeps its own until the person makes the new one theirs. */
     storeUpdate?: CrewStoreCopyV1['lineage']['source'] | null;
-    /** The Session this draft, or the update just saved, came from. */
-    fromSession?: CrewSourceSession;
-    /** What a copy made from a Session left with it; said until the Crew is saved. */
+    /** The Session or Run this draft, or the update just saved, came from. */
+    madeFrom?: DraftSource;
+    /** What a copy made from a Session or Run left with it; said until the Crew is saved. */
     portability?: CrewDraftPortability;
-    onOpenSession?: (sessionId: string) => void;
+    onOpenSource?: (source: DraftSource) => void;
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
     onPublish?: (crewId: string) => void;
@@ -376,10 +377,11 @@ export function CrewEditor(props: CrewEditorProps) {
         ...(props.storeUpdate && props.onOpenListing ? [{ key: 'storeUpdate', testID: 'crew.storeUpdate', text: t('crews.newerInStore'),
             onPress: () => { if (props.storeUpdate) props.onOpenListing?.(props.storeUpdate); } }] : []),
     ] : [];
-    const { fromSession, onOpenSession } = props;
-    const sessionFact = fromSession ? [{ key: 'fromSession', testID: 'crew.fromSession',
-        text: t(saved ? 'crews.updatedFromNamedSession' : 'crews.fromNamedSession', { name: fromSession.name }),
-        onPress: onOpenSession && (() => onOpenSession(fromSession.sessionId)) }] : [];
+    const { madeFrom, onOpenSource } = props;
+    const source = madeFrom && draftSourceFact(madeFrom);
+    const sourceFact = madeFrom && source ? [{ key: source.key, testID: `crew.${source.key}`,
+        text: saved ? t('crews.updatedFromNamedSession', { name: madeFrom.name }) : source.text,
+        onPress: onOpenSource && (() => onOpenSource(madeFrom)) }] : [];
     const { roles: copiedRoles = [], presets: copiedPresets = [] } = model.current;
     const inUse = crewCopiesInUse(crew, copiedPresets);
     const copied = creating ? [
@@ -405,7 +407,7 @@ export function CrewEditor(props: CrewEditorProps) {
                     ...(props.scope && !props.initial.storeCopy ? { control: <ArtifactCreateOwnerField testID="crew.owner" presentation="fact"
                         question={t('crews.ownerQuestion.crew')} serverId={props.scope.serverId} owner={owner} onChange={setOwner}
                         disabled={!editable || Boolean(savedDestination) || (props.readSavedDestination !== undefined && model.pending === 'identity')} /> } : {}) },
-                { key: 'draft', text: t('crews.notSavedYet') }]), ...sessionFact, ...listingFact]}
+                { key: 'draft', text: t('crews.notSavedYet') }]), ...sourceFact, ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
                 matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
                     accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}
@@ -420,7 +422,7 @@ export function CrewEditor(props: CrewEditorProps) {
             start={start} menu={menu} onClose={props.onClose} owner={owner} />}
         {offlineNotice ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t(offlineNotice)} /> : null}
-        {creating && props.portability ? <StaysBehindNotice testID="crew.staysBehind" {...props.portability} /> : null}
+        {creating && props.portability ? <StaysBehindNotice testID="crew.staysBehind" from={madeFrom} {...props.portability} /> : null}
         <View style={styles.notice}>
             <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
             <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />

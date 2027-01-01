@@ -1,5 +1,8 @@
 import * as React from 'react';
 import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/portableStartArtifactsV1';
+import type { DraftSource } from '@/components/profiles/draftSource';
+import { projectRunPresetSetup, runDraftName } from '@/components/workflows/run/projectRunSetup';
+import { useRunDraftSource } from '@/components/workflows/run/useRunDraftSource';
 import { projectPresetEditorSetup, projectSessionStartPresetEditorSetup } from './projectPresetEditorSetup';
 import { useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { useSession } from '@/sync/store/hooks';
@@ -17,7 +20,7 @@ import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
-type EditorDraft = Readonly<{ status: 'ready'; profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; legacyCloneSource?: ProfileLegacyCloneSourceV1; folderChanged?: boolean; sourcePresetName?: string; removed?: readonly PortableStartOmissionV1[]; fromSession?: Readonly<{ sessionId: string; name: string }> }>
+type EditorDraft = Readonly<{ status: 'ready'; profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; legacyCloneSource?: ProfileLegacyCloneSourceV1; folderChanged?: boolean; sourcePresetName?: string; removed?: readonly PortableStartOmissionV1[]; madeFrom?: DraftSource }>
     | Readonly<{ status: 'migration'; profile: Exclude<AiLaunchProfile, { v: typeof import('@happier-dev/protocol/profiles/v2/schema').SESSION_PRESET_BODY_VERSION }>; sourceRevision?: number }>
     | Readonly<{ status: 'loading' | 'idle' | 'discarded' }>
     | Readonly<{ status: 'unavailable'; reason: string }>;
@@ -28,19 +31,21 @@ export function useLaunchProfileEditorDraft(options: Readonly<{
     cloneFrom: string | null;
     fromDraftId?: string | null;
     fromSessionId?: string | null;
+    fromRunId?: string | null;
     scope?: ServerAccountScope | null;
     saveAsBuiltin?: boolean;
 }>) {
     const focusedScope = useAccountSettingsScope(options.scope === undefined);
     const scope = options.scope === undefined ? focusedScope : options.scope;
-    const key = JSON.stringify([scope?.serverId, scope?.accountId, options.enabled, options.cloneFrom, options.fromDraftId, options.fromSessionId, options.saveAsBuiltin]);
+    const key = JSON.stringify([scope?.serverId, scope?.accountId, options.enabled, options.cloneFrom, options.fromDraftId, options.fromSessionId, options.fromRunId, options.saveAsBuiltin]);
     const [captured, setCaptured] = React.useState<{ key: string; draft: EditorDraft }>(() => ({ key, draft: { status: 'loading' } }));
     const needsSource = captured.key !== key || !['ready', 'idle', 'discarded'].includes(captured.draft.status);
     const sessionId = scope && options.fromSessionId && needsSource ? options.fromSessionId : '';
     const session = useSession(sessionId, scope?.serverId);
     // After a reload only the Session's list row is here, and a row doesn't carry how the Session started.
     const hydration = useHydrateSession(sessionId, 'profiles.draftFromSession', { serverId: scope?.serverId, hydrateMessages: false });
-    const projection = useProfileCatalog(scope, { enabled: needsSource && !options.fromSessionId });
+    const run = useRunDraftSource(scope && options.fromRunId && needsSource ? options.fromRunId : null, scope);
+    const projection = useProfileCatalog(scope, { enabled: needsSource && !options.fromSessionId && !options.fromRunId });
     const catalog = projection?.catalog;
     const profiles = useHomeAiLaunchProfiles(scope);
     const composer = scope && options.fromDraftId
@@ -53,9 +58,15 @@ export function useLaunchProfileEditorDraft(options: Readonly<{
         if (options.fromSessionId) {
             const result = projectSessionStartPresetEditorSetup(session, scope.serverId);
             if (result.status === 'ready') return { status: 'ready', profile: { ...createEmptyCustomProfile(), ...result.setup }, removed: result.removed,
-                fromSession: session ? { sessionId: options.fromSessionId, name: getSessionName(session, scope.serverId) } : undefined };
+                madeFrom: session ? { sessionId: options.fromSessionId, name: getSessionName(session, scope.serverId) } : undefined };
             if (hydration.kind === 'missing') return { status: 'unavailable', reason: 'session-unavailable' };
             return hydration.kind === 'available' ? result : { status: 'loading' };
+        }
+        if (options.fromRunId) {
+            if (!run.detail) return run.failed ? { status: 'unavailable', reason: 'session-unavailable' } : { status: 'loading' };
+            const start = projectRunPresetSetup(run.detail, scope);
+            return start ? { status: 'ready', profile: { ...createEmptyCustomProfile(), ...start.setup }, removed: start.removed,
+                madeFrom: { runId: options.fromRunId, name: runDraftName(run.detail) } } : { status: 'unavailable', reason: 'profile-not-found' };
         }
         if (!sourceId) {
             if (!options.fromDraftId) return { status: 'ready', profile: createEmptyCustomProfile() };
@@ -99,7 +110,7 @@ export function useLaunchProfileEditorDraft(options: Readonly<{
                 && draft.profile.revision?.headerVersion === captured.draft.profile.revision?.headerVersion
                 && draft.profile.revision?.bodyVersion === captured.draft.profile.revision?.bodyVersion)) return;
         setCaptured({ key, draft });
-    }, [captured, key, catalog, composer, session, hydration.kind, source, sourceId, projection?.artifactsById]);
+    }, [captured, key, catalog, composer, session, hydration.kind, run.detail, run.failed, source, sourceId, projection?.artifactsById]);
     const discard = React.useCallback(() => setCaptured({ key, draft: { status: 'discarded' } }), [key]);
-    return { draft: captured.key === key ? captured.draft : { status: 'loading' } as const, discard, retrySession: hydration.retry };
+    return { draft: captured.key === key ? captured.draft : { status: 'loading' } as const, discard, retrySource: options.fromRunId ? run.retry : hydration.retry };
 }

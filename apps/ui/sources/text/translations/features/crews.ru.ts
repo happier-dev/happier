@@ -131,6 +131,8 @@ export const ruCrews = {
     },
     staysBehind: "Остаётся в сеансе",
     staysBehindConversation: "Разговор",
+    staysBehindRun: "Остаётся в запуске",
+    staysBehindRunWork: "Запросы и ответы",
     staysBehindPlacement: "Компьютер и папка",
     agentsLeftOut: ({ count }) => `Не вошло в эту команду агентов: ${count}`,
     agentsLeftOutHint: "Их прежняя роль вам недоступна. Добавьте их ниже с другой.",

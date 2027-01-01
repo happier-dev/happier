@@ -131,6 +131,8 @@ export const jaCrews = {
     },
     staysBehind: "セッションに残るもの",
     staysBehindConversation: "会話",
+    staysBehindRun: "実行に残るもの",
+    staysBehindRunWork: "指示と回答",
     staysBehindPlacement: "コンピューターとフォルダー",
     agentsLeftOut: ({ count }) => `${count} 人のエージェントはこのクルーに含まれていません`,
     agentsLeftOutHint: "以前のロールは使えません。下で別のロールを選んで追加してください。",

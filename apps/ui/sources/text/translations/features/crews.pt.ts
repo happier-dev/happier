@@ -131,6 +131,8 @@ export const ptCrews = {
     },
     staysBehind: "Fica na sessão",
     staysBehindConversation: "A conversa",
+    staysBehindRun: "Fica na execução",
+    staysBehindRunWork: "Instruções e respostas",
     staysBehindPlacement: "Computador e pasta",
     agentsLeftOut: ({ count }) => count === 1 ? "1 agente não está nesta equipe" : `${count} agentes não estão nesta equipe`,
     agentsLeftOutHint: "Você não pode usar a função que eles tinham. Adicione-os abaixo com outra.",

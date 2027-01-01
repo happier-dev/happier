@@ -47,7 +47,7 @@ export function UseAgainSpecimen({ frame }: Readonly<{ frame: string }>) {
     if (frame.startsWith('menu')) return <MenuFrame started={frame === 'menu'} />;
     return <CrewEditor initial={{ crew, saved: null }} api={api} depthLimit={3} roleEntries={[]} rolesStatus="ready"
         agentIdForRow={() => 'claude'} onCreated={() => {}} onClose={() => {}}
-        fromSession={{ sessionId: 'release', name: 'Release 3.0' }} onOpenSession={() => {}}
+        madeFrom={{ sessionId: 'release', name: 'Release 3.0' }} onOpenSource={() => {}}
         portability={{ removed: ['model', 'accounts'], omittedRoleRows: frame === 'crew-left-out' ? [{ beforeIndex: 2, isLead: false,
             row: { rowId: 'unavailable-1', as: 'session', job: 'Review every pull request' } }] : [] }} />;
 }

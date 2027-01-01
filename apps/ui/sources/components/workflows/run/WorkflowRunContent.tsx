@@ -100,6 +100,8 @@ import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { workflowUnreachedStepLabel } from '@/components/workflows/presentation/workflowUnreachedStepLabel';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
+import type { useRunUseAgain } from './useRunUseAgain';
+import { WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
 import { WorkflowRunOutcomeEmphasis } from './WorkflowRunOutcomeEmphasis';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
@@ -477,6 +479,8 @@ export type WorkflowRunContentProps = Readonly<{
     runAgainAnchorRef?: React.RefObject<View | null>;
     onSaveAsWorkflow?: () => void;
     saveAsWorkflowPending?: boolean;
+    /** Start again with this finished Run's setup or team; each opens its editor, unsaved. */
+    useAgain?: ReturnType<typeof useRunUseAgain>;
     /** A finished Run can become a Skill, or its row says why this one can't. */
     saveAsSkill?: Readonly<{ refusal: SkillFromWorkRefusal | null; onPress: (anchor?: PopoverAnchor) => void }>;
     deleteBlockedByCustody?: boolean;
@@ -1001,6 +1005,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     }, [presentEngine, props.materializedLeaves]);
     const overflowActions = React.useMemo((): ItemAction[] => {
         const actions: ItemAction[] = [];
+        if (props.useAgain?.onPreset !== undefined) actions.push({
+            id: `${testIDPrefix}-use-again-preset`,
+            title: t('crews.useAgainPreset'),
+            subtitle: t('crews.useAgainPresetHint'),
+            icon: 'sliders-horizontal',
+            onPress: props.useAgain.onPreset,
+        });
+        if (props.useAgain?.onCrew !== undefined) actions.push({
+            id: `${testIDPrefix}-use-again-crew`,
+            title: t('crews.useAgainCrew'),
+            subtitle: t('crews.useAgainCrewHint'),
+            icon: 'users',
+            onPress: props.useAgain.onCrew,
+        });
         if (props.hasSource === true && props.onSaveAsWorkflow !== undefined) actions.push({
             id: `${testIDPrefix}-save-as-workflow`,
             title: t('workflows.run.saveAsNewWorkflow'),
@@ -1062,6 +1080,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         props.onSaveAsWorkflow,
         props.onAddTrigger,
         props.saveAsSkill,
+        props.useAgain,
         props.saveAsWorkflowPending,
         technicalOpen,
         testIDPrefix,
@@ -1875,6 +1894,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             compactThreshold={Number.POSITIVE_INFINITY}
             compactActionIds={[]}
             overflowTriggerTestID={`${testIDPrefix}-overflow`}
+            overflowMaxHeightCap={WIDGET_MENU_MAX_HEIGHT_PX}
         />
     );
     // A phone's navigation bar keeps only `⋯`; the state's own actions (Run again, See failures, Stop) stay

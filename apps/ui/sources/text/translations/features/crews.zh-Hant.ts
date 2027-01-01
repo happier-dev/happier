@@ -131,6 +131,8 @@ export const zhHantCrews = {
     },
     staysBehind: "留在工作階段中",
     staysBehindConversation: "對話內容",
+    staysBehindRun: "留在此次執行中",
+    staysBehindRunWork: "提示詞和回答",
     staysBehindPlacement: "電腦和資料夾",
     agentsLeftOut: ({ count }) => `有 ${count} 個代理程式不在此小隊中`,
     agentsLeftOutHint: "你無法使用它們原本的角色。請在下方用其他角色重新加入。",

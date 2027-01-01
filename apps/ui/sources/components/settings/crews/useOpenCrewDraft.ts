@@ -3,6 +3,7 @@ import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/po
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import type { DraftSource } from '@/components/profiles/draftSource';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { peekTempData, storeTempData } from '@/utils/sessions/tempDataStore';
@@ -21,7 +22,7 @@ export type CrewDraftPortability = Readonly<{
 type CrewDraftSeed = Readonly<{
     kind: 'crew-draft';
     crew: CrewArtifactV1;
-    fromSession?: CrewSourceSession;
+    madeFrom?: DraftSource;
     portability?: CrewDraftPortability;
     lifetime: ServerAccountScopeLifetime;
 }> & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy' | 'readSavedDestination'>>;
@@ -29,8 +30,8 @@ type CrewDraftSeed = Readonly<{
 /** What the Crew editor reads of an unsaved draft. */
 export type OpenedCrewDraft = Omit<CrewDraftSeed, 'kind' | 'lifetime'>;
 
-export function createCrewDraftSeed(draft: CrewArtifactV1 | PreparedPortableCrewDraft, fromSession?: CrewSourceSession, portability?: CrewDraftPortability): OpenedCrewDraft {
-    return { ...('crew' in draft ? draft : { crew: draft }), fromSession, portability };
+export function createCrewDraftSeed(draft: CrewArtifactV1 | PreparedPortableCrewDraft, madeFrom?: DraftSource, portability?: CrewDraftPortability): OpenedCrewDraft {
+    return { ...('crew' in draft ? draft : { crew: draft }), madeFrom, portability };
 }
 
 /** Hands an unsaved copy to the ordinary Crew editor for the source Home. Its address names the Session, for a reload. */

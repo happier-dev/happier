@@ -830,6 +830,62 @@ it('makes a skill of the steps the person picks from a finished Run, and says wh
     } finally { show.mockRestore(); }
 });
 
+it('starts again from a finished Run: its setup as a Preset and its agents as a Crew, unsaved and without what was private', async () => {
+    restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+    const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+    const { NewCrewRoute } = await import('@/app/(app)/settings/crews/new');
+    const { LaunchProfileEditForm } = await import('@/components/profiles/edit/LaunchProfileEditForm');
+    const { CrewEditor } = await import('@/components/settings/crews/CrewEditor');
+    const started = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const reviewer = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const startedKey = 'agent:happier.agent.claude/claude';
+    const step = (id: string, text: string, rest: object = {}) => ({ kind: 'step' as const, id, document: { text, references: [], attachments: [] },
+        input: [], result: { kind: 'text' as const }, ...rest });
+    const definition = createWorkflowDefinitionFixture({
+        defaults: { agentTarget: started, permissionMode: 'safe-yolo', modelSelection: { v: 2, updatedAt: 12, ref: { source: 'account_provider_connection',
+            agentTargetKey: startedKey, providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'private-model' } } },
+        blocks: [step('read', 'Read /work/private/notes.md'), step('write', 'Write the notes'),
+            step('review', 'Review /work/private/notes.md', { name: 'Reviewer', execution: { agentTarget: reviewer, permissionMode: 'read-only' } })],
+    } as Parameters<typeof createWorkflowDefinitionFixture>[0]);
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' }, ingressContext: {},
+        effects: { resolveTargetAvailability: async () => true }, context: { ...ACCEPTED_CONTEXT, metadata: { title: 'Release notes' },
+            authorization: { principal: { kind: 'host' } } } });
+    if (!accepted.ok) throw new Error('Expected the accepted Run');
+    const run = { state: 'succeeded' as const, workflowCustodyState: 'settled' as const, origin: { kind: 'direct' as const } };
+    const restoreRoute = { ...routeState };
+    const privateValues = ['/work/private', '/Users/me/project', 'machine-1', 'pc_01J', 'private-model'];
+    /** The page the menu entry leads to, opened from its address alone. */
+    const open = async (row: string, page: React.ReactElement) => {
+        await screen.pressByTestIdAsync('workflow-run-overflow');
+        await screen.pressByTestIdAsync(row);
+        const target = routerSpy.push.mock.lastCall?.[0] as string | { params: Record<string, string> };
+        Object.assign(routeState, typeof target === 'string' ? Object.fromEntries(new URL(target, 'https://app.example.test').searchParams) : target.params);
+        return renderScreen(page);
+    };
+    const screen = await renderRunScreen({ acceptedSnapshot: accepted.snapshot, definition, run: createWorkflowRunSummaryFixture(run) });
+    onTestFinished(() => { for (const key of Object.keys(routeState)) delete (routeState as Record<string, unknown>)[key]; Object.assign(routeState, restoreRoute); });
+
+    const preset = await open('workflow-run-use-again-preset', <NewProfileRoute />);
+    await vi.waitFor(() => expect(preset.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull());
+    const setup = preset.findByType(LaunchProfileEditForm).props.profile;
+    expect(setup).toMatchObject({ name: '', preferredAgentTargetKey: startedKey, defaultPermissionModeByTargetKey: { [startedKey]: 'safe-yolo' } });
+    expect(preset.getTextContent()).toContain(t('crews.staysBehindPlacement'));
+    expect(preset.getTextContent()).toContain(t('newSession.wizardSection.model'));
+    expect(preset.findByTestId('settings.profiles.detail.fromRun')).not.toBeNull();
+    for (const value of privateValues) expect(JSON.stringify(setup)).not.toContain(value);
+    await preset.unmount();
+
+    const team = await open('workflow-run-use-again-crew', <NewCrewRoute />);
+    await vi.waitFor(() => expect(team.findByTestId('crew.editor')).not.toBeNull());
+    const { initial } = team.findByType(CrewEditor).props;
+    expect(initial).toMatchObject({ saved: null, crew: { name: 'Release notes',
+        lead: { as: 'session', job: '', setup: { setup: { preferredAgentTargetKey: startedKey } } },
+        members: [{ label: 'Reviewer', job: '', setup: { setup: { preferredAgentTargetKey: 'agent:happier.agent.codex/codex' } } }] } });
+    expect(team.findByTestId('crew.fromRun')).not.toBeNull();
+    for (const value of [...privateValues, 'Write the notes']) expect(JSON.stringify(initial.crew)).not.toContain(value);
+    expect(actionTransport.mock.calls.filter(([action]) => /create|update|upsert|start/u.test(String(action)))).toEqual([]);
+});
+
 it.each(['flow', 'steps'] as const)('counts reads and commits for a 500-item %s Run arrival', async view => {
     const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', origin: { kind: 'direct' } });
     const root = createWorkflowInvocationIndexFixture({ id: 'budget-root', runId: run.id });
