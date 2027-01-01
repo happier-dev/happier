@@ -6,12 +6,15 @@ import {
     beforeEach,
     onTestFinished,
     vi,
+    type Mock,
 } from 'vitest';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { PluginProjectionInstalledPackageV2Schema, PluginProjectedActionV2Schema, type PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginActionContributionV2Schema, PluginJsonSchemaV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { PluginConnectedAccountDescriptorContributionV2Schema, PluginResourceContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import {
     type ActionSessionTargetDeclarationV1} from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -19,7 +22,7 @@ import {
     type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import { getPluginMachineExecutionOriginRef,
     type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginClientActionHandler, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
@@ -36,7 +39,9 @@ import type {
     PluginReactNativeExecutableExport,
     PluginReactNativeLoaderBackend,
 } from '@/components/plugins/reactNative/loader';
-import { type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginUiClientExecutableActivation, PluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
+import type { PluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import type { PluginUiActionProjection, PluginUiProjectionModel, PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -239,14 +244,14 @@ const CLIENT_ACTION_TARGET = Object.freeze({
     platform: 'web' as const,
 });
 
-const CLIENT_ACTION_ORIGIN: PluginMachineExecutionOriginV1 = Object.freeze({
+const CLIENT_ACTION_ORIGIN = Object.freeze({
     serverIdentityId: 'srv_client_action',
     materializationRef: Object.freeze({
         pluginId: CALLER_PLUGIN_ID,
         machineId: 'machine-client-action',
         materializationId: 'materialization-client-action',
     }),
-});
+}) satisfies PluginMachineExecutionOriginV1;
 
 const CLIENT_ACTION_GENERATION = 9;
 
@@ -333,10 +338,10 @@ const CLIENT_ACTION_AUTHORIZATION = Object.freeze({
         desiredGeneration: String(CLIENT_ACTION_GENERATION),
         appliedGeneration: String(CLIENT_ACTION_GENERATION),
     }),
-    resourceSelections: Object.freeze([]),
-    scopedGrants: Object.freeze([]),
-    serviceAvailability: Object.freeze([]),
-    operatingSystemAuthorization: Object.freeze([]),
+    resourceSelections: [],
+    scopedGrants: [],
+    serviceAvailability: [],
+    operatingSystemAuthorization: [],
 });
 
 function createClientTargetAction(input: Readonly<{
@@ -411,6 +416,17 @@ function publishClientActionAvailabilityFixture(
     } });
 }
 
+type ClientActionActivationFixture = Readonly<{
+    activation: PluginUiClientExecutableActivation;
+    activate: Mock<PluginReactNativeExecutableExport>;
+    projection: PluginUiProjectionModel & Readonly<{
+        actionsById: Readonly<Record<string, PluginUiActionProjection & { hostAccountOrigin?: PluginUiAccountExecutableOrigin }>>;
+    }>;
+    action: PluginProjectedActionV2;
+    daemonAction: PluginProjectedActionV2;
+    composition: PluginUiClientExecutableComposition;
+}>;
+
 function createClientActionActivation(input: Readonly<{
     pluginId?: string;
     personOnly?: true;
@@ -447,7 +463,7 @@ function createClientActionActivation(input: Readonly<{
     accountManifest?: typeof authoredAccountManifest;
     accountAvailability?: { when: { fact: 'session.exists'; operator: 'equals'; value: boolean } };
     authorization?: Partial<NonNullable<PluginProjectedActionV2['authorization']>>;
-}>) {
+}>): ClientActionActivationFixture {
     const pluginId = input.authoredAccount ? authoredAccountManifest.id : input.pluginId ?? CALLER_PLUGIN_ID;
     const pluginVersion = input.pluginVersion ?? input.accountManifest?.version ?? (input.authoredAccount ? authoredAccountManifest.version : '1.2.3');
     const localId = input.localId ?? 'refresh-index';
@@ -470,8 +486,12 @@ function createClientActionActivation(input: Readonly<{
         confirmationWhen: input.confirmationWhen,
         confirmation: input.confirmation,
     });
-    const authoredDeclaration = input.accountActionDeclaration ?? (input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : undefined))
-        ?.contributes?.actions?.find(row => row.id === localId);
+    const accountManifest = input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : undefined);
+    // The test supplies its artifact graph separately. Parse the individual
+    // contributions the projection reads without requiring a second graph in the manifest.
+    const accountActions = accountManifest?.contributes?.actions?.map(row => PluginActionContributionV2Schema.parse(row)) ?? [];
+    const authoredDeclaration = input.accountActionDeclaration
+        ?? accountActions.find(row => row.id === localId);
     if (input.authoredAccount && !authoredDeclaration) throw new Error('Authored Account Action missing');
     const action = authoredDeclaration ? PluginProjectedActionV2Schema.parse({ ...baseAction,
         title: authoredDeclaration.title, scopes: authoredDeclaration.scopes, surfaces: authoredDeclaration.surfaces,
@@ -501,23 +521,23 @@ function createClientActionActivation(input: Readonly<{
         files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: 'react-native/account-runtime/entry.cjs.bundle' })),
     }) : CLIENT_ACTION_ARTIFACT_GRAPH);
     const identity = clientActionIdentity(localId, pluginId, artifactGraph);
-    const accountOrigin = input.accountPlacement ? { serverId: input.accountLifetime?.scope.serverId ?? 'server-client-action',
+    const accountOrigin: PluginUiAccountExecutableOrigin | undefined = input.accountPlacement ? { serverId: input.accountLifetime?.scope.serverId ?? 'server-client-action',
         accountId: input.accountLifetime?.scope.accountId ?? 'test-account',
         custodyId: input.occurrenceId ?? `occurrence-${pluginId}`,
         sourceCustody: input.accountSourceCustody ?? { kind: 'account_release', pluginId, version: pluginVersion, archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
     } : undefined;
-    const accountDeclaration = input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : input.accountPlacement ? {
-        schemaVersion: 2, id: pluginId, version: '1.2.3', displayName: 'Account author fixture', runtime: { apiVersion: 1 },
-        contributes: { actions: [{ id: action.id, title: action.title, scopes: action.scopes, surfaces: action.surfaces,
-            ...(action.personOnly ? { personOnly: action.personOnly } : {}),
-            ...(action.approvalScope ? { approvalScope: action.approvalScope } : {}),
-            execution: action.execution, dangerLevel: action.dangerLevel, placementBindings: action.placementBindings,
-            ...(action.confirmation ? { confirmation: action.confirmation } : {}), inputSchema: input.inputSchema ?? {},
-            ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
-            ...(input.accountAvailability ? { availability: input.accountAvailability } : {}),
-            ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
-            ...(input.outputSchema ? { resultSchema: input.outputSchema } : {}) }] },
-    } : undefined);
+    const accountDeclaration: PluginActionContributionV2 | undefined = accountManifest ? authoredDeclaration : input.accountPlacement ? {
+        id: action.id, title: action.title, scopes: action.scopes, surfaces: action.surfaces,
+        ...(action.personOnly ? { personOnly: action.personOnly } : {}),
+        ...(action.approvalScope ? { approvalScope: action.approvalScope } : {}),
+        execution: action.execution, dangerLevel: action.dangerLevel, placementBindings: action.placementBindings,
+        ...(action.confirmation ? { confirmation: action.confirmation } : {}),
+        inputSchema: PluginJsonSchemaV2Schema.parse(input.inputSchema ?? {}),
+        ...(action.confirmationWhen ? { confirmationWhen: action.confirmationWhen } : {}),
+        ...(input.accountAvailability ? { availability: input.accountAvailability } : {}),
+        ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
+        ...(input.outputSchema ? { resultSchema: PluginJsonSchemaV2Schema.parse(input.outputSchema) } : {}),
+    } : undefined;
     const projectedAction = Object.freeze({
         ...action,
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
@@ -534,12 +554,11 @@ function createClientActionActivation(input: Readonly<{
         },
         ...(accountOrigin ? { hostAccountOrigin: accountOrigin,
             accountActionDeclaration: input.omitProjectedAccountDeclaration ? undefined
-                : input.accountActionDeclaration ?? accountDeclaration?.contributes.actions?.find(candidate => candidate.id === action.id) }
+                : input.accountActionDeclaration ?? accountDeclaration }
             : { executionOrigin, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: hostOrigin }),
     });
     const bundleId = `reactNativeBundle:${pluginId}:${localId}`;
-    const completeAccountArtifact = input.accountManifest ?? (input.authoredAccount ? authoredAccountManifest : undefined);
-    const projectedActions = completeAccountArtifact ? Object.fromEntries((completeAccountArtifact.contributes?.actions ?? [])
+    const projectedActions = accountManifest ? Object.fromEntries(accountActions
         .filter(declaration => declaration.execution.target === 'account'
             && declaration.execution.account.artifactId === artifactGraph.artifactId)
         .map(declaration => [
@@ -551,16 +570,19 @@ function createClientActionActivation(input: Readonly<{
             confirmationWhen: declaration.confirmationWhen,
             accountActionDeclaration: declaration }),
     ])) : { [`${pluginId}/${localId}`]: projectedAction };
-    const projectedResources = completeAccountArtifact ? Object.fromEntries((completeAccountArtifact.contributes?.resources ?? [])
-        .filter(declaration => declaration.execution?.target === 'account'
-            && declaration.execution.account.artifactId === artifactGraph.artifactId)
-        .map(declaration => [
-        `${pluginId}/${declaration.id}`, { id: declaration.id, pluginId, occurrenceId: projectedAction.occurrenceId,
+    const projectedResources = Object.fromEntries((accountManifest?.contributes?.resources ?? []).flatMap<[string, PluginUiResourceProjection]>(row => {
+        const declaration = PluginResourceContributionV2Schema.parse(row);
+        if (declaration.source !== 'dynamic' || declaration.execution?.target !== 'account'
+            || declaration.execution.account.artifactId !== artifactGraph.artifactId) return [];
+        return [[`${pluginId}/${declaration.id}`, {
+            id: declaration.id, pluginId, occurrenceId: projectedAction.occurrenceId,
             source: declaration.source, scope: declaration.scope, resourceKind: declaration.kind,
-            contentType: declaration.contentType, execution: declaration.execution, hostAccountOrigin: accountOrigin },
-    ])) : {};
-    const projectedConnectedAccounts = completeAccountArtifact ? Object.fromEntries(
-        (completeAccountArtifact.contributes?.connectedAccountDescriptors ?? [])
+            contentType: declaration.contentType, execution: declaration.execution, hostAccountOrigin: accountOrigin,
+        }]];
+    }));
+    const projectedConnectedAccounts = accountOrigin ? Object.fromEntries(
+        (accountManifest?.contributes?.connectedAccountDescriptors ?? [])
+            .map(row => PluginConnectedAccountDescriptorContributionV2Schema.parse(row))
             .filter(definition => definition.authentication.account?.artifactId === artifactGraph.artifactId)
             .map(definition => [`${pluginId}/${definition.id}`, {
                 id: definition.id, pluginId, occurrenceId: projectedAction.occurrenceId, definition,
@@ -589,7 +611,7 @@ function createClientActionActivation(input: Readonly<{
             ...Object.values(projectedResources).map(resource => `resources/${resource.id}`),
             ...Object.values(projectedConnectedAccounts).map(descriptor => `connectedAccountDescriptors/${descriptor.id}`),
         ].map(contributionId => {
-            const id = completeAccountArtifact ? `reactNativeBundle:${pluginId}:${contributionId}` : bundleId;
+            const id = accountManifest ? `reactNativeBundle:${pluginId}:${contributionId}` : bundleId;
             return [id, Object.freeze({
                 id,
                 pluginId,
@@ -622,19 +644,19 @@ function createClientActionActivation(input: Readonly<{
         bytes: new Uint8Array([47, 47, 32, 99, 108, 105, 101, 110, 116]),
         format: 'plainJs',
     });
-    const activate = vi.fn(input.accountActivate ?? input.activate ?? (input.authoredAccount ? activateAuthoredAccount : (api: PluginClientApi) => {
-        // The registration transaction is real: only the artifact loader is a
-        // system-boundary test double.
-        if (input.accountHandler) {
-            // The selected Account realm is checked by the real registration scope.
-            (api as unknown as import('@happier-dev/plugin-sdk').PluginAccountApi).actions.register(localId, input.accountHandler,
-                input.observeRead ? { observeRead: input.observeRead } : undefined);
-        } else api.actions.register(localId, input.handler ?? (() => { throw new Error('Handler fixture missing'); }));
-    }));
+    const accountHandler = input.accountHandler;
+    // The registration transaction is real, including the selected activation realm.
+    const register = accountHandler
+        ? (api: PluginAccountApi) => api.actions.register(localId, accountHandler,
+            input.observeRead ? { observeRead: input.observeRead } : undefined)
+        : (api: PluginClientApi) => api.actions.register(localId, input.handler ?? (() => { throw new Error('Handler fixture missing'); }));
+    const activate = vi.fn<PluginReactNativeExecutableExport>(
+        input.accountActivate ?? input.activate ?? (input.authoredAccount ? activateAuthoredAccount : register),
+    );
     const backend: PluginReactNativeLoaderBackend = Object.freeze({
         backendId: 'commonJs',
         available: true,
-        loadInstalledBundle: vi.fn(async () => activate as PluginReactNativeExecutableExport),
+        loadInstalledBundle: vi.fn(async () => activate),
     });
     const activation = Object.freeze({
         pluginId: resolvedAction.pluginId,
@@ -656,7 +678,7 @@ function createClientActionActivation(input: Readonly<{
         activation,
         activate,
         projection,
-        action: projectedAction as PluginProjectedActionV2,
+        action: projectedAction,
         daemonAction: PluginProjectedActionV2Schema.parse({ ...action, occurrenceId: projectedAction.occurrenceId,
             authorization: projectedAction.authorization }),
         composition: getInstalledPluginUiClientExecutableComposition(),
@@ -888,7 +910,6 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
         targetedContributions: { target: { pluginId, occurrenceId: 'external-doc-occurrence', sourceCustody: TARGET_SOURCE_CUSTODY }, points: [] } });
     if (transport === 'react-native') {
         const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
-            requestIdPrefix: 'external-doc-rn',
             handleRequest: bindMountedPluginUiActivity(host.handleRequest, () => active && isCurrent()),
             installedMethods: host.installedMethods, isCurrent });
         return { api: adapter.api, publishResourceSubscriptionEvent: adapter.publishResourceSubscriptionEvent,
