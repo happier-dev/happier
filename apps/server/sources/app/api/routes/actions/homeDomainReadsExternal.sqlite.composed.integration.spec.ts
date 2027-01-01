@@ -631,7 +631,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
         const answerSaveFails = 'answerSaveFails' in delivery;
-        const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const readsDevinTurn = modelGrant === 'send' || answerSaveFails || replyCase || firstFollowUp || restartingDevin
+            || (stopReopen !== undefined && agent === 'devin');
         const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
         const droidAbort = agent === 'droid' && 'control' in delivery && delivery.control === 'abort';
         const droidAnswerSaveFails = 'droidAnswerSaveFails' in delivery;
@@ -747,6 +748,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (agent === 'devin') {
                     devinPrompts.push({ message: submission.prompt ?? submission.message, createdAt: Math.floor(Date.now() / 1000) });
                     const responseState = devinPostState ?? devinState;
+                    if (i === 0 && modelGrant === 'send') {
+                        devinSays('Answer to the opening message');
+                        devinState = { status: 'running', status_detail: 'finished' };
+                    }
                     if (devinPostState) {
                         devinPostState = undefined;
                         devinState = { status: 'running', status_detail: 'working' };
@@ -1186,6 +1191,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                                 ]);
                                 if (queuedWorkflowStop) {
                                     expect(devinPrompts.at(-1)?.message).toBe('Keep working on this message');
+                                    devinSays('Answer to the retained message');
                                     devinState = { status: 'running', status_detail: 'finished' };
                                     await vi.waitFor(async () => expect((await readTurns()).at(-1)?.status).toBe('completed'), { timeout: 30_000 });
                                     expect(devinPrompts).toHaveLength(2);
