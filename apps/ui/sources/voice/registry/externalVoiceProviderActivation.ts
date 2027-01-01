@@ -20,7 +20,7 @@ import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText'
 import { ensureHostedVoiceDisclosure } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import { resolveUiVoicePromptStackPreparation } from '@/voice/agent/resolveUiVoicePromptStackBlocks';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountProviderBearer } from '@/providers/connection/resolveAccountProviderBearer';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
@@ -740,7 +740,9 @@ export function createExternalProtocol(
               signal: prepareInput.signal,
               readEpoch: () => snapshot.readProviderConversationMemoryEpoch(carrierAccount, prepareInput.signal),
               async readCredentialIdentity(account) {
-                if (account === 'home_hosted') return 'happier-hosted';
+                if (account === 'home_hosted') {
+                  return voiceHomeScope ? `happier-hosted:${serverAccountScopeKeySuffix(voiceHomeScope)}` : null;
+                }
                 if (account === 'provider_connection') return customCredentialIdentity;
                 return await readAccountOperations()?.readRetainedCredentialIdentity?.() ?? null;
               },

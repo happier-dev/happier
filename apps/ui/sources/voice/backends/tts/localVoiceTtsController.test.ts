@@ -393,6 +393,27 @@ describe('localVoiceTtsController', () => {
             .resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
     });
 
+    it('retires an Action readout when its Account disconnects', async () => {
+        const settings = storage.getState().settings;
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeLocalConversationVoiceSettings({
+            ...settings.voice, providerId: 'local_conversation',
+        }, { ...local, tts: { ...local.tts, provider: 'device' } }) }, settings));
+        account.replaceAccountSettings('voice', { settings: storage.getState().settings, version: 1 });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const reading = speechBoundary.holdNextPlayback('device');
+        const result = createDefaultActionExecutor().execute('ui.voice_global.say.start', { text: 'Chosen readout.' }, { surface: 'ui' });
+        try {
+            await reading.started;
+            await retireAccount();
+            expect(speechBoundary.expoSpeechStop).toHaveBeenCalledOnce();
+            await expect(result).resolves.toMatchObject({ ok: true, result: { status: 'cancelled' } });
+        } finally {
+            reading();
+            await result;
+        }
+    });
+
     it('replaces active Say with ordinary speech through the same output dispatch', async () => {
         const current = storage.getState().settings;
         const local = readLocalConversationVoiceSettings(current.voice);

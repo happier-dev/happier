@@ -5112,7 +5112,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('sends the retained Hosted conversation in the first request of its next two calls', async () => {
+  it.each(['same Home', 'earlier Home'] as const)('scopes retained Hosted replay to its recipient (%s)', async recipient => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
     XaiVoiceWebSocket.instances.length = 0;
@@ -5129,9 +5129,24 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       kind: 'continue' as const,
       conversationSessionAddress: { sessionId: OPENAI_HISTORY_SESSION_ID, serverId: environment.accountConnection.serverId },
     };
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { serverAccountScopeKeySuffix } = await import('@/sync/domains/scope/serverAccountScope');
+    const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+    const { readVoiceReplayStretch, writeVoiceReplayStretch } = await import('@/voice/persistence/voiceProviderConversationMetadata');
+    const home = getActiveServerAccountScope();
+    if (!home) throw new Error('Expected the Hosted Account to be mounted');
     try {
       for (let index = 0; index < 3; index += 1) {
         if (index === 2) {
+          if (recipient === 'earlier Home') {
+            await sync.patchSessionMetadataWithRetry(OPENAI_HISTORY_SESSION_ID, metadata => {
+              const stretch = readVoiceReplayStretch(metadata);
+              if (!stretch) throw new Error('Expected a retained Hosted conversation');
+              const previous = { ...home, accountId: 'earlier-hosted-account' };
+              return writeVoiceReplayStretch(metadata, { ...stretch,
+                credentialIdentity: `happier-hosted:${serverAccountScopeKeySuffix(previous)}` });
+            });
+          }
           await composed.runtime.dispose();
           composed.hostLease.revoke();
           storage.setState(state => {
@@ -5151,9 +5166,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         socket.emit('message', { data: JSON.stringify({ type: 'session.created', session: { id: 'sess_hosted' } }) });
         await starting;
 
+        const carrier = storage.getState().sessions[OPENAI_HISTORY_SESSION_ID];
+        expect(readVoiceReplayStretch(readSessionOwnerMetadataView(carrier))?.credentialIdentity)
+          .toBe(`happier-hosted:${serverAccountScopeKeySuffix(home)}`);
+
         if (index > 0) {
           const replayed = socket.sent.map(frame => JSON.parse(frame)).filter(frame => frame.type === 'conversation.item.create');
-          expect(replayed).toEqual(expect.arrayContaining([expect.objectContaining({
+          if (recipient === 'earlier Home' && index === 2) expect(replayed).toEqual([]);
+          else expect(replayed).toEqual(expect.arrayContaining([expect.objectContaining({
             item: expect.objectContaining({ content: [expect.objectContaining({ text: 'committed first Hosted turn' })] }),
           })]));
         } else {

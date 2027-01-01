@@ -3968,7 +3968,8 @@ function deferActionPort<T>(create: () => T): () => T {
         accountContext.assertCurrent();
         if (!accountContext.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         // The Protocol executor admitted this exact Action's closed input before entering this port.
-        return await executeVoiceSpeechAction(actionId, input as Parameters<typeof executeVoiceSpeechAction>[1], context.signal, opts?.voiceSpeechSource);
+        return await withAccountLifetime(context.signal, signal =>
+          executeVoiceSpeechAction(actionId, input as Parameters<typeof executeVoiceSpeechAction>[1], signal, opts?.voiceSpeechSource));
       }
       if (isVoiceHistoryActionId(actionId)) {
         const [{ executeVoiceHistoryAction }, { getDefaultVoiceHistoryConsumer }, { saveVoiceHistoryExportArtifact }] = await Promise.all([
