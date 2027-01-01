@@ -115,7 +115,8 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Insta
     const onPageHide = () => pageVersions?.end();
     globalThis.addEventListener?.('popstate', onPopState);
     globalThis.addEventListener?.('pageshow', onPageShow);
-    if (pageVersions) globalThis.addEventListener?.('pagehide', onPageHide);
+    // Settle missing page events before the analytics client's pagehide flush.
+    if (pageVersions) globalThis.addEventListener?.('pagehide', onPageHide, true);
 
     function dispose() {
       if (!onRouteChange) return;
@@ -124,7 +125,7 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Insta
       restoreReplaceState?.();
       globalThis.removeEventListener?.('popstate', onPopState);
       globalThis.removeEventListener?.('pageshow', onPageShow);
-      globalThis.removeEventListener?.('pagehide', onPageHide);
+      globalThis.removeEventListener?.('pagehide', onPageHide, true);
       pageVersions?.dispose();
       client?.dispose();
       if (disposeInstalledTag === dispose) disposeInstalledTag = undefined;

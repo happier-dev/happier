@@ -69,6 +69,7 @@ export function resolvePageTarget(document: Document, target: DeploymentPageTarg
 export type PageEditEffect = {
   element: Element;
   slot: string;
+  hiddenBefore?: boolean;
   present(): boolean;
   undo(): void;
   recheck(ownsName?: (element: Element) => boolean): PageTargetFailure | undefined;
@@ -175,7 +176,10 @@ function prepareEditEffects(document: Document, edit: DeploymentPageEditV1, elem
           element.style.setProperty(edit.property, current, priority);
         }, JSON.stringify([edit.value, ''])));
     case 'hidden':
-      return () => elements.map(element => attribute(element, 'hidden', edit.hidden ? '' : null));
+      return () => elements.map(element => {
+        const hiddenBefore = element.hasAttribute('hidden');
+        return { ...attribute(element, 'hidden', edit.hidden ? '' : null), hiddenBefore };
+      });
     case 'link':
     case 'image': {
       if (elements.some(element => !element.matches(edit.kind === 'image' ? 'img' : 'a'))) return 'unsupported_edit';

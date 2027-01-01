@@ -67,24 +67,29 @@ function standardError({ n, sum, squares }: VisitorMoments): number | null {
     return Math.sqrt(Math.max(0, squares - (sum / n) * sum) / (n * (n - 1)));
 }
 
-export function estimateValue({ n, sum, missing }: Omit<VisitorMoments, 'squares'>): number | null {
-    return n && !missing && Number.isFinite(sum) ? sum / n : null;
+export function isCountMeasure(measure: VersionMeasure): measure is Extract<VersionMeasure, { kind: 'rate' | 'frequency' }> {
+    return measure.kind === 'rate' || measure.kind === 'frequency';
 }
 
-function estimate(sample: VisitorMoments, rate: boolean, z: number, unversionedEvents?: number) {
-    const { n } = sample;
-    const value = unversionedEvents ? null : estimateValue(sample);
-    const error = value === null || rate ? null : standardError(sample);
-    const range = value === null ? null : rate ? wilson(value, n, z)
+export function estimateValue({ n, sum, missing }: Omit<VisitorMoments, 'squares'>, measure?: VersionMeasure): number | null {
+    return n && (!missing || (measure && isCountMeasure(measure))) && Number.isFinite(sum) ? sum / n : null;
+}
+
+function estimate(sample: VisitorMoments, measure: VersionMeasure | undefined, z: number, unversionedEvents?: number) {
+    const { n, missing } = sample;
+    const rate = !measure || measure.kind === 'rate';
+    const value = unversionedEvents ? null : estimateValue(sample, measure);
+    const error = value === null || missing || rate ? null : standardError(sample);
+    const range = value === null || missing ? null : rate ? wilson(value, n, z)
         : error !== null && Number.isFinite(error) && error > 0
             ? { lower: value - z * error, upper: value + z * error } : null;
-    return { n, value, range, error };
+    return { n, missing, value, range, error };
 }
 
 function contrast(challenger: ReturnType<typeof estimate>, original: ReturnType<typeof estimate>, rate: boolean, z: number) {
     const { value: b, range: boundsB } = challenger;
     const { value: a, range: boundsA } = original;
-    if (b === null || a === null) return { difference: null, range: null };
+    if (b === null || a === null || challenger.missing || original.missing) return { difference: null, range: null };
     const difference = b - a;
     if (rate && boundsA && boundsB) {
         // Newcombe method 10 combines the opposite Wilson bounds in quadrature.
@@ -160,9 +165,9 @@ function readFlagEvidence(input: FlagVersionComparisonQuery, rows: readonly Vers
         row.measures.forEach((sample, index) => addMoments(version.measures[index]!, sample));
     }
     const totals = [...byVersion.values()];
-    const measured = measures.map(({ id }, index) => ({
-        id, versions: totals.map(({ version, measures: samples }) => ({
-            version, n: samples[index]!.n, value: estimateValue(samples[index]!),
+    const measured = measures.map((measure, index) => ({
+        id: measure.id, versions: totals.map(({ version, measures: samples }) => ({
+            version, n: samples[index]!.n, value: estimateValue(samples[index]!, measure),
         })),
     }));
     const goals = (input.goal ? 1 : 0) + input.furtherGoals.length;
@@ -174,7 +179,7 @@ function readFlagEvidence(input: FlagVersionComparisonQuery, rows: readonly Vers
         limits: input.limits.map(({ measure, permittedWorsening }, limitIndex) => {
             const index = goals + limitIndex;
             const rate = measure.kind === 'rate';
-            const [original, challenger] = totals.map(({ measures: samples }) => estimate(samples[index]!, rate, z));
+            const [original, challenger] = totals.map(({ measures: samples }) => estimate(samples[index]!, measure, z));
             const range = original && challenger ? contrast(challenger, original, rate, z).range : null;
             return { ...measured[index]!, judgment: judgeWorsening(measure.direction, range, permittedWorsening) };
         }),
@@ -226,11 +231,11 @@ export function compareVersions(
         const target = cohort.find(({ version }) => version === row.version)!;
         const main = row.measures[0]!;
         Object.assign(target, { assigned: row.assigned, displayed: row.displayed, couldntShow: row.couldntShow,
-            unreported, waiting: row.waiting, goal: unversioned[0] ? null : estimateValue(main) });
+            unreported, waiting: row.waiting, goal: unversioned[0] ? null : estimateValue(main, input.goal) });
         if (ordered[rowIndex + 1]?.at !== row.at) {
             series.forEach((points, index) => {
                 const versions = [...byVersion].map(([version, { measures: totals }]) => {
-                    const { n, value, range } = estimate(totals[index]!, measures[index]!.kind === 'rate', z, unversioned[index]);
+                    const { n, value, range } = estimate(totals[index]!, measures[index], z, unversioned[index]);
                     return { version, n, value, range };
                 });
                 points.push({ at: row.at, evidence: evidence(row.at), versions });
@@ -245,14 +250,15 @@ export function compareVersions(
         pValue: exactBinomialPValue(byVersion.get(version)!.counts.assigned, total, share / 10_000),
     }));
     const displayEstimates = versions.map(({ displayed, assigned }) =>
-        estimate({ n: assigned, sum: displayed, squares: displayed, missing: 0 }, true, z));
+        estimate({ n: assigned, sum: displayed, squares: displayed, missing: 0 }, undefined, z));
     const display = versions.slice(1).map(({ version }, i) => ({
         version, ...contrast(displayEstimates[i + 1]!, displayEstimates[0]!, true, z),
     }));
-    const readings = measures.map(({ id, unit, kind, direction }, index) => {
+    const readings = measures.map((measure, index) => {
+        const { id, unit, kind, direction } = measure;
         const rate = kind === 'rate';
         const unversionedEvents = unversioned[index];
-        const samples = [...byVersion.values()].map(({ measures }) => estimate(measures[index]!, rate, z, unversionedEvents));
+        const samples = [...byVersion.values()].map(({ measures }) => estimate(measures[index]!, measure, z, unversionedEvents));
         return { id, unit, direction, ...(unversionedEvents ? { unversionedEvents } : {}), versions: samples.map(({ n, value, range }, i) => ({ version: versions[i]!.version, n, value, range })),
             contrasts: input.mode === 'sequential' ? [] : versions.slice(1).map(({ version }, i) => (
                 { version, ...contrast(samples[i + 1]!, samples[0]!, rate, z) }
@@ -281,7 +287,8 @@ export function compareVersions(
     }
     const limitExceeded = improved.some(({ version }) => limits.some(limit =>
         limit.contrasts.find(contrast => contrast.version === version)?.judgment === 'worse'));
-    const missing = versions.some(({ assigned }, i) => assigned > 0 && main!.versions[i]!.value === null);
+    const missing = [...byVersion.values()].some(({ counts, measures }, i) =>
+        counts.assigned > 0 && (measures[0]!.missing > 0 || main!.versions[i]!.value === null));
     const unversionedRequiredMeasure = main!.unversionedEvents || limits.some(limit => limit.unversionedEvents);
     const resultCase = input.visitorGroup ? 'exploratory' : input.state === 'stopped' ? 'stopped'
         : input.mode === 'sequential' ? 'in-order'

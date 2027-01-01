@@ -168,15 +168,14 @@ export function createPageEditLoader(options: {
       for (const rule of revision.events) bindings.push({ revisionId: page.selection.id, rule });
     }
     topEffects = [...slots.values()].flatMap(element => [...element.values()]);
-    const hiddenByRevision = new Map<string, Set<Element>>();
-    for (const { element, page, slot } of topEffects) {
-      if (slot !== 'hidden' || !element.hasAttribute('hidden')) continue;
-      const id = page.selection.id;
-      let hidden = hiddenByRevision.get(id);
-      if (!hidden) hiddenByRevision.set(id, hidden = new Set());
-      hidden.add(element);
+    // Walk backwards so each element's first write decides whether it was already hidden by the site.
+    const hiddenByEdits = new Set<Element>();
+    for (let index = effects.length - 1; index >= 0; index--) {
+      const { element, hiddenBefore } = effects[index]!;
+      if (hiddenBefore === false) hiddenByEdits.add(element);
+      else if (hiddenBefore === true) hiddenByEdits.delete(element);
     }
-    events.set(bindings, hiddenByRevision);
+    events.set(bindings, hiddenByEdits);
     observeEffects();
   }
 
@@ -262,6 +261,7 @@ export function createPageEditLoader(options: {
       }
     },
     async apply(selections: readonly PageEditSelection[]) {
+      if (selections.length === 0) events.finishView();
       const next = {};
       update = next;
       const previous = new Map(pages.map(page => [page.selection.id, page]));
@@ -312,6 +312,7 @@ export function createPageEditLoader(options: {
       }));
     },
     dispose() {
+      events.finishView();
       update = undefined;
       for (const page of pages) stop(page);
       pages = [];

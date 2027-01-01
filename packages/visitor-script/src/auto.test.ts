@@ -22,7 +22,7 @@ function open(path: string, script: string, events: Record<string, unknown>[]) {
     referrer: 'https://referrer.example.test/entry',
     runScripts: 'outside-only',
   });
-  const { window } = dom;
+  const window: Window & typeof globalThis = dom.window;
   window.fetch = async (_url, init) => {
     events.push(...JSON.parse(String(init?.body)).events);
     return new Response();
@@ -63,40 +63,53 @@ it('derives the collector URL and captures initial and SPA pageviews', async () 
   }
 });
 
-it('hands the current assignment to the app from the installed tag until tracking is withdrawn', async () => {
+it.each(['pagehide', 'route change'] as const)('reports finished visit gaps through %s with the old assignment', async end => {
   const script = await buildScript();
   const answer = '/v1/deployments/environments/checkout/versions/answer';
-  const address = '/v1/deployments/environments/checkout/versions/files/' + 'a'.repeat(64) + '.json';
+  const files = '/v1/deployments/environments/checkout/versions/files/';
+  const address = files + 'a'.repeat(64) + '.json';
+  const otherAddress = files + 'b'.repeat(64) + '.json';
   const dom = new JSDOM(
     `<script src="/v1/analytics/script.js" data-key="pub_test" data-versions-url="${answer}" data-versions-consent="allowed"></script>
     <button id="direct">Save</button>
     <section id="section"><button id="nested" class="choice">Choose</button></section>
     <button id="other" class="choice">Other choice</button><button id="menu" hidden>Menu action</button>
-    <button id="separate">Separate version action</button>`,
+    <button id="separate">Separate version action</button><button id="quiet">Visible but never pressed</button>`,
     { url: 'https://site.example.test/checkout', runScripts: 'outside-only' },
   );
-  const { window } = dom;
+  const window: Window & typeof globalThis = dom.window;
   const version = { testId: 'checkout', round: 1, allocationRevision: 1, visitorId: 'visitor' };
   const events: Record<string, unknown>[] = [];
+  const beacons: Record<string, unknown>[] = [];
+  Object.defineProperty(window.navigator, 'sendBeacon', { value: (_url: string, body: string) => {
+    beacons.push(...JSON.parse(body).events);
+    return true;
+  } });
   window.fetch = async (url: RequestInfo | URL, init?: RequestInit) => {
     const pathname = new URL(String(url), window.location.href).pathname;
     if (pathname === answer) {
+      if (JSON.parse(String(init?.body)).path !== '/checkout') return Response.json({ versions: [] });
       return Response.json({ versions: [{ key: 'delivery', revision: 1, versionId: 'B',
         value: { kind: 'page', address: new URL(address, window.location.href).href },
         assignment: { ...version, versionId: 'B', untilMs: null } }, {
         key: 'other', revision: 1, versionId: 'original',
-        value: { kind: 'page', address: new URL(address + '?other', window.location.href).href },
+        value: { kind: 'page', address: new URL(otherAddress, window.location.href).href },
       }] });
     }
-    if (pathname === address) {
+    if (pathname === address || pathname === otherAddress) {
       const target = (id: string) => ({ kind: 'id', id, matchCount: 1 });
       const press = (id: string) => ({ id, kind: 'press', name: id, targets: [target(id)] });
       const hide = (id: string) => ({ id, kind: 'hidden', hidden: true, target: target(id) });
-      return Response.json(new URL(String(url), window.location.href).search
-        ? { v: 1, paths: ['/checkout'], edits: [hide('separate')], events: [] }
+      return Response.json(pathname === otherAddress
+        ? { v: 1, paths: ['/checkout'], edits: [hide('separate'), hide('menu')], events: [
+          { ...press('other'), name: 'alternative' },
+          { ...press('nested'), name: 'both-hidden' },
+        ] }
         : { v: 1, paths: ['/checkout'], edits: [hide('direct'), hide('section')], events: [
           { id: 'buy-button', kind: 'press', name: 'purchase', targets: [target('buy')] },
-          press('direct'), press('nested'), press('menu'), press('separate'),
+          press('direct'), press('nested'), press('menu'), press('separate'), press('quiet'), press('late'),
+          { ...press('direct'), id: 'first-alternative', name: 'alternative' },
+          { ...press('direct'), id: 'first-hidden', name: 'both-hidden' },
           { id: 'choice', kind: 'press', name: 'choice', targets: [{ kind: 'selector', selector: '.choice', matchCount: 2 }] },
         ] });
     }
@@ -112,19 +125,40 @@ it('hands the current assignment to the app from the installed tag until trackin
       { kind: 'test', ...version, version: 'B' },
       { kind: 'flag', key: 'other', revision: 1, version: 'original' },
     ];
-    await vi.waitFor(() => expect(client.readVersionContext()).toEqual(expected));
+    await vi.waitFor(() => {
+      expect(client.readVersionContext()).toEqual(expected);
+      expect(window.document.querySelector('#separate')?.hasAttribute('hidden')).toBe(true);
+    });
+    const late = window.document.createElement('button');
+    late.id = 'late';
+    window.document.body.append(late);
+    await Promise.resolve();
+    late.remove();
+    window.document.querySelector('#other')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
     client.capture('checkout_clicked');
     await client.flush();
     expect(events).toContainEqual(expect.objectContaining({ name: 'checkout_clicked', versionContext: expected }));
-    const observations = events.filter(({ name }) => name === '$version_event_missing');
-    expect(observations.map(({ properties }) => properties)).toEqual([
-      { ruleId: 'buy-button', path: '/checkout', event: 'purchase' },
-      { ruleId: 'direct', path: '/checkout', event: 'direct' },
-      { ruleId: 'nested', path: '/checkout', event: 'nested' },
-    ]);
-    const [missing] = observations;
-    expect(missing).toMatchObject({ versionContext: expected, properties: { ruleId: 'buy-button', path: '/checkout' } });
-    expect(missing?.properties).toMatchObject({ event: 'purchase' });
+    expect(events).toContainEqual(expect.objectContaining({ name: 'alternative', versionContext: expected }));
+    expect.soft(events.filter(({ name }) => name === '$version_event_missing')).toEqual([]);
+
+    if (end === 'route change') {
+      window.history.pushState({}, '', '/thanks');
+      await client.flush();
+    }
+    window.dispatchEvent(new window.PageTransitionEvent('pagehide'));
+    const observations = (end === 'pagehide' ? beacons : events).filter(({ name }) => name === '$version_event_missing');
+    expect(observations).toHaveLength(5);
+    expect(observations).toEqual(expect.arrayContaining([
+      ['buy-button', 'purchase'], ['direct', 'direct'], ['nested', 'nested'], ['separate', 'separate'],
+    ].map(([ruleId, event]) => expect.objectContaining({
+      versionContext: expected, properties: { ruleId, path: '/checkout', event },
+    }))));
+    expect(observations.filter(({ properties }) =>
+      (properties as { event: string }).event === 'both-hidden')).toHaveLength(1);
+    if (end === 'route change') expect(beacons).toEqual([]);
+
+    window.history.pushState({}, '', '/checkout?again=1');
+    await vi.waitFor(() => expect(client.readVersionContext()).toEqual(expected));
     client.optOut();
     expect(client.readVersionContext()).toBeUndefined();
   } finally {

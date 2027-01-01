@@ -1,5 +1,5 @@
 import { missingEventName } from './catalogArrivalHistory.js';
-import { comparisonMeasures, estimateValue, evidenceThrough, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
+import { comparisonMeasures, estimateValue, evidenceThrough, isCountMeasure, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
     type ScopedVersionComparisonQuery, type VersionMeasure } from './versionComparison.js';
 
 type Dialect = {
@@ -28,12 +28,8 @@ export function versionContextScope(input: ScopedVersionComparisonQuery, bind: D
 }
 const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
 
-function isCountMeasure(measure: VersionMeasure): measure is Extract<VersionMeasure, { kind: 'rate' | 'frequency' }> {
-    return measure.kind === 'rate' || measure.kind === 'frequency';
-}
-
-function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect, flag = false) {
-    const columns = measures.flatMap((measure, i) => {
+function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) {
+    const columns = measures.map((measure, i) => {
         const inWindow = `${afterAssignment} AND sampleAt < assignedAt + ${dialect.bind(measure.windowMs)}`;
         const matchStep = (step: NonNullable<VersionMeasure['step']>, index = i) =>
             `${inWindow} AND (${dialect.matches(step, index)})`;
@@ -43,10 +39,12 @@ function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect, 
             const missing = matchStep({
                 event: missingEventName, propertyFilter: { key: 'event', value: measure.step.event },
             }, measures.length + i);
-            return [`${count} AS value${i}`, `MAX(CASE WHEN ${missing} THEN 1 ELSE 0 END) AS absent${i}`];
+            // Only a qualifying arrival in this visitor's row can resolve its missing report.
+            return `CASE WHEN ${count} = 0 AND MAX(CASE WHEN ${missing} THEN 1 ELSE 0 END) = 1
+                THEN NULL ELSE ${count} END AS value${i}`;
         }
         const { step, valueProperty } = measure;
-        if (step === null || valueProperty === null) return [`NULLIF(0.0, 0.0) AS value${i}`, `1 AS absent${i}`];
+        if (step === null || valueProperty === null) return `NULLIF(0.0, 0.0) AS value${i}`;
         const match = matchStep(step);
         const count = countMatches(match);
         const sample = `CASE WHEN ${match} THEN ${dialect.numericProperty(valueProperty)} ELSE NULL END`;
@@ -54,26 +52,14 @@ function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect, 
             : `${{ mean: 'AVG', minimum: 'MIN', maximum: 'MAX' }[measure.summary]}(${sample})`;
         // A qualifying event missing its value is unknown. A visitor without a latency measurement is also unknown.
         const missing = `COUNT(${sample}) < ${count}${measure.kind === 'latency' ? ` OR COUNT(${sample}) = 0` : ''}`;
-        return [`CASE WHEN ${missing} THEN NULL ELSE ${value} END AS value${i}`,
-            `CASE WHEN ${missing} THEN 1 ELSE 0 END AS absent${i}`];
-    });
-    // Resolve each version across the entire read before splitting it into days or segments.
-    // A qualifying arrival (2) outranks a missing report (1), even below a rate's minimum.
-    const resolved = measures.flatMap((measure, i) => {
-        if (!isCountMeasure(measure)) return [];
-        const counted = `${flag ? 'seen = 1 AND ' : ''}value${i} > 0`;
-        return [`CASE WHEN MAX(CASE WHEN ${counted} THEN 2 WHEN absent${i} > 0 THEN 1 ELSE 0 END)
-            OVER (PARTITION BY assignedVersion) = 1 THEN 1 ELSE 0 END AS unmeasured${i}`];
+        return `CASE WHEN ${missing} THEN NULL ELSE ${value} END AS value${i}`;
     });
     return {
         columns,
-        resolution: resolved.length ? `, measured AS (SELECT *, ${resolved.join(', ')} FROM perVisitor)` : '',
-        from: resolved.length ? 'measured' : 'perVisitor',
-        absent: (i: number) => isCountMeasure(measures[i]!) ? `unmeasured${i}` : `absent${i}`,
         value: (i: number) => {
             const measure = measures[i]!;
             return measure.kind === 'rate'
-                ? `CASE WHEN value${i} >= ${dialect.bind(measure.minimumEvents ?? 1)} THEN 1 ELSE 0 END`
+                ? `CASE WHEN value${i} IS NULL THEN NULL WHEN value${i} >= ${dialect.bind(measure.minimumEvents ?? 1)} THEN 1 ELSE 0 END`
                 : `value${i}`;
         },
     };
@@ -146,17 +132,16 @@ export function comparisonQuery(input: ScopedVersionComparisonQuery, dialect: Di
     const flag = 'flag' in input;
     const { bind } = dialect;
     const measures = comparisonMeasures(input);
-    const visitors = visitorMeasures(measures, dialect, flag);
+    const visitors = visitorMeasures(measures, dialect);
     const visitorGroup = flag ? undefined : input.visitorGroup;
     const attributionQuery = attribution(input, dialect, visitorGroup ? ['device'] : []);
     const output = measures.flatMap((_, i) => {
         const value = visitors.value(i);
-        const absent = visitors.absent(i);
         const shownValue = flag ? `CASE WHEN seen = 1 THEN ${value} ELSE NULL END` : value;
         return [
             `COUNT(${shownValue}) AS n${i}`, `COALESCE(SUM((${shownValue}) * 1.0), 0) AS sum${i}`,
             `COALESCE(SUM(((${shownValue}) * 1.0) * (${shownValue})), 0) AS sq${i}`,
-            `SUM(${flag ? `CASE WHEN seen = 1 THEN ${absent} ELSE 0 END` : absent}) AS missing${i}`,
+            `${flag ? 'SUM(seen)' : 'COUNT(*)'} - COUNT(${shownValue}) AS missing${i}`,
         ];
     });
     const through = evidenceThrough(input);
@@ -174,11 +159,11 @@ export function comparisonQuery(input: ScopedVersionComparisonQuery, dialect: Di
                     THEN 1 ELSE 0 END) AS stillWaiting${visitors.columns.length ? ',\n                ' + visitors.columns.join(',\n                ') : ''}
             FROM attributed WHERE ${attributionQuery.enrolled} ${groupDevice ? `AND assigned_device = ${groupDevice}` : ''}
             GROUP BY visitorId, cohortAt, assignedVersion
-        )${visitors.resolution}, grouped AS (
+        ), grouped AS (
         SELECT cohortAt AS at, assignedVersion AS version, COUNT(*) AS assigned,
             SUM(${flag ? 'seen' : 'CASE WHEN failed = 0 THEN seen ELSE 0 END'}) AS displayed, SUM(failed) AS couldntShow,
             SUM(stillWaiting) AS waiting${output.length ? ', ' + output.join(', ') : ''}
-        FROM ${visitors.from} GROUP BY cohortAt, assignedVersion
+        FROM perVisitor GROUP BY cohortAt, assignedVersion
         )`;
     return {
         grouped: statements,
@@ -203,7 +188,7 @@ export function versionEvidenceExpired(input: VersionComparisonQuery, cutoff: nu
         || (assigned === 0 && (input.savedEvidence?.assigned ?? 0) > 0);
 }
 
-type BreakdownRow = { key: string | null; total: number } & Record<`${'assigned' | 'known' | 'sum' | 'missing'}${number}`, number>;
+type BreakdownRow = { key: string | null; total: number } & Record<`${'assigned' | 'known' | 'sum'}${number}`, number>;
 export function versionBreakdownQuery(input: VersionBreakdownQuery, dialect: Dialect) {
     const { bind } = dialect;
     const next = input.dimension === 'next';
@@ -225,17 +210,16 @@ export function versionBreakdownQuery(input: VersionBreakdownQuery, dialect: Dia
             [`assigned${i}`, `COUNT(CASE WHEN ${match} THEN 1 END)`],
             [`known${i}`, `COUNT(CASE WHEN ${match} THEN ${value} END)`],
             [`sum${i}`, `COALESCE(SUM(CASE WHEN ${match} THEN (${value}) * 1.0 END), 0)`],
-            [`missing${i}`, `SUM(CASE WHEN ${match} THEN ${visitors.absent(0)} ELSE 0 END)`],
         ] as const;
     });
     const sql = `${source.sql}${perPage}, perVisitor AS (
         SELECT visitorId, assignedVersion, ${next ? 'segment' : `assigned_${field}`} AS segmentKey, ${visitors.columns.join(', ')}
         FROM ${next ? 'withNext' : 'attributed'} WHERE ${source.enrolled}
         GROUP BY visitorId, assignedVersion, segmentKey
-    )${visitors.resolution}, grouped AS (
+    ), grouped AS (
         SELECT segmentKey AS key, COUNT(*) AS total,
             ${byVersion.map(([name, expression]) => `${expression} AS ${name}`).join(', ')}
-        FROM ${visitors.from} GROUP BY segmentKey
+        FROM perVisitor GROUP BY segmentKey
     ), candidates AS (
         SELECT *, SUM(total) OVER () AS assignedAll
         FROM grouped ORDER BY total DESC, key IS NULL, key LIMIT ${bind(input.limit + 1)} OFFSET ${bind(input.offset ?? 0)}
@@ -247,8 +231,8 @@ export function versionBreakdownQuery(input: VersionBreakdownQuery, dialect: Dia
         project(rows: readonly BreakdownRow[]) {
             return rows.map(row => ({ key: row.key, versions: input.versions.map(({ version }, i) => ({
                 version, assigned: row[`assigned${i}`]!, value: estimateValue({
-                    n: row[`known${i}`]!, sum: row[`sum${i}`]!, missing: row[`missing${i}`]!,
-                }),
+                    n: row[`known${i}`]!, sum: row[`sum${i}`]!, missing: row[`assigned${i}`]! - row[`known${i}`]!,
+                }, input.goal),
             })) }));
         },
     };

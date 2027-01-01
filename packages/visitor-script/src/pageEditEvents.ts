@@ -13,7 +13,7 @@ function isHiddenByEdit(element: Element, hidden: ReadonlySet<Element>): boolean
   return false;
 }
 
-type Binding = PageEventBinding & { fired: boolean; pendingSubmit: readonly Element[] | 'waiting-for-marker' | undefined; missing: boolean; elements: Element[] };
+type Binding = PageEventBinding & { fired: boolean; pendingSubmit: readonly Element[] | 'waiting-for-marker' | undefined; elements: Element[] };
 
 export function createPageEditEvents(options: {
   document: Document;
@@ -23,7 +23,9 @@ export function createPageEditEvents(options: {
 }) {
   const { document } = options;
   let bindings: Binding[] = [];
-  let hiddenByRevision: ReadonlyMap<string, ReadonlySet<Element>> = new Map();
+  let hiddenByEdits: ReadonlySet<Element> = new Set();
+  // A null entry means some binding for the name had a usable target during this view.
+  const availability = new Map<string, PageEventBinding | null>();
   let listener: AbortController | undefined;
   let visibility: IntersectionObserver | undefined;
   const observed = new Set<Element>();
@@ -49,16 +51,16 @@ export function createPageEditEvents(options: {
     const nextObserved = new Set<Element>();
     for (const binding of bindings) {
       const { rule, pendingSubmit } = binding;
-      if (rule.kind === 'pageOpen') continue;
+      if (rule.kind === 'pageOpen') {
+        availability.set(rule.name, null);
+        continue;
+      }
       binding.elements = [...new Set(rule.targets.flatMap(target => {
         const result = resolvePageTarget(document, target);
         return typeof result === 'string' ? [] : result;
-      }))];
-      const hidden = hiddenByRevision.get(binding.revisionId);
-      const missing = binding.elements.length === 0 || (hidden !== undefined
-        && binding.elements.every(element => isHiddenByEdit(element, hidden)));
-      if (missing && !binding.missing) options.missing(binding.revisionId, rule.id, rule.name);
-      binding.missing = missing;
+      }))].filter(element => !isHiddenByEdit(element, hiddenByEdits));
+      if (binding.elements.length > 0) availability.set(rule.name, null);
+      else if (!availability.has(rule.name)) availability.set(rule.name, binding);
       if (rule.kind === 'visible' && !binding.fired) binding.elements.forEach(element => nextObserved.add(element));
       if (rule.kind === 'submitConfirmed' && pendingSubmit) {
         const marker = confirmation(rule);
@@ -97,13 +99,21 @@ export function createPageEditEvents(options: {
   return {
     refresh,
     needsObservation: () => options.trackingAllowed() && bindings.some(({ rule }) => rule.kind !== 'pageOpen'),
-    set(next: readonly PageEventBinding[], hidden: ReadonlyMap<string, ReadonlySet<Element>>) {
-      hiddenByRevision = hidden;
+    finishView() {
+      if (options.trackingAllowed()) {
+        for (const [name, missing] of availability) {
+          if (missing) options.missing(missing.revisionId, missing.rule.id, name);
+        }
+      }
+      availability.clear();
+    },
+    set(next: readonly PageEventBinding[], hidden: ReadonlySet<Element>) {
+      hiddenByEdits = hidden;
       listener?.abort();
       visibility?.disconnect();
       observed.clear();
       bindings = next.map(binding => bindings.find(previous => previous.revisionId === binding.revisionId && previous.rule === binding.rule)
-        ?? { ...binding, fired: false, pendingSubmit: undefined, missing: false, elements: [] });
+        ?? { ...binding, fired: false, pendingSubmit: undefined, elements: [] });
       if (bindings.length === 0 || !options.trackingAllowed()) return;
       if (bindings.some(({ rule }) => rule.kind === 'press' || rule.kind === 'submitConfirmed')) {
         listener = new AbortController();

@@ -27,7 +27,7 @@ export function initBrowserPageVersions(options: {
   }
   const { client } = options;
   const versions = createDeploymentVersions({ endpoint: options.endpoint, analytics: client });
-  let active: AbortController | undefined;
+  let active: { controller: AbortController; path: string } | undefined;
   let pageKeys = new Map<string, string>();
 
   function consent(): Consent {
@@ -48,8 +48,8 @@ export function initBrowserPageVersions(options: {
 
   function report(result: PageEditResult) {
     if (result.status === 'shown' || result.status === 'couldnt_show') outcome(result.id, result.status);
-    if (result.status === 'event_missing') {
-      client?.capture('$version_event_missing', { ruleId: result.ruleId, path: options.document.location.pathname, event: result.event });
+    if (result.status === 'event_missing' && active) {
+      client?.capture('$version_event_missing', { ruleId: result.ruleId, path: active.path, event: result.event });
     }
   }
 
@@ -62,16 +62,17 @@ export function initBrowserPageVersions(options: {
   });
 
   function end() {
-    active?.abort();
+    // Finish event evidence while the outgoing view still owns the analytics context.
+    void loader.apply([]);
+    active?.controller.abort();
     active = undefined;
     pageKeys.clear();
-    void loader.apply([]);
   }
 
   async function begin(path: string) {
     end();
     const view = new AbortController();
-    active = view;
+    active = { controller: view, path };
     const viewConsent = consent();
     try {
       const answer = await versions.load({ path, consent: viewConsent, signal: view.signal });

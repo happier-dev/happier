@@ -460,7 +460,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     }
 
     it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'allowance refused', 'allowance available', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
-        'encrypted automatic guard', 'encrypted filtered guard'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
+        'encrypted automatic guard', 'encrypted filtered guard', 'guard with its own event gap',
+        'guard with measured zeroes', 'guard with a different event gap'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
@@ -568,12 +569,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             } };
             const created = await write('save', initialFlag);
             expect(created.statusCode, created.body).toBe(200);
-            const automaticGuarded = scenario === 'automatic guarded with one failed display' || encryptedAutomatic;
+            const guardGap = scenario === 'guard with its own event gap' || scenario === 'guard with measured zeroes'
+                || scenario === 'guard with a different event gap';
+            const automaticGuarded = scenario === 'automatic guarded with one failed display' || encryptedAutomatic || guardGap;
             const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded || checksAllowance;
             const percents = scenario === 'guard at final share' ? [10] : encryptedAutomatic ? [10, 50] : [10, 50, 100];
-            const goalEvent = encryptedAutomatic || encryptedFiltered ? 'order_confirmed' : 'failed';
+            const goalEvent = guardGap ? 'purchase' : encryptedAutomatic || encryptedFiltered ? 'order_confirmed' : 'failed';
             const guard = { permittedWorsening: 0, measure: { id: 'errors',
-                direction: encryptedAutomatic || encryptedFiltered ? 'higher' : 'lower',
+                direction: guardGap || encryptedAutomatic || encryptedFiltered ? 'higher' : 'lower',
                 unit: 'share', kind: 'rate', step: { event: goalEvent }, windowMs: hour } };
             const filteredGuard = { ...guard, measure: { ...guard.measure,
                 step: { ...guard.measure.step, propertyFilter: { key: 'plan', value: 'private-plan-segment' } } } };
@@ -657,13 +660,18 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const events = (version: string, total: number, goals: number, revision: number = readRevision) => Array.from({ length: total }, (_, index) => {
                 const visitorId = `${revision}-${version}-${index}`;
                 const context = { kind: 'flag', key, revision, version, visitorId };
+                const missingEvent = version === 'new' && index >= goals && guardGap && scenario !== 'guard with measured zeroes'
+                    ? scenario === 'guard with its own event gap' ? goalEvent : 'subscribe' : undefined;
                 return [{ id: `${visitorId}-shown`, name: '$version', actorId: visitorId, versionContext: [{ ...context, outcome: 'shown' }] },
-                    ...(index < goals ? [{ id: `${visitorId}-goal`, name: goalEvent, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] }] : [])];
+                    ...(index < goals ? [{ id: `${visitorId}-goal`, name: goalEvent, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] }] : []),
+                    ...(missingEvent ? [{ id: `${visitorId}-missing`, name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, actorId: visitorId,
+                        properties: { ruleId: `${missingEvent}-button`, event: missingEvent, path: '/' }, versionContext: [{ ...context, outcome: 'assigned' }] }] : [])];
             }).flat();
             const failedDisplay = { id: 'new-undisplayed', name: '$version', actorId: 'new-undisplayed',
                 versionContext: [{ kind: 'flag', key, revision: readRevision, version: 'new',
                     visitorId: 'new-undisplayed', outcome: 'couldnt_show' }] };
-            const batch = encryptedAutomatic ? [...events('old', 100, 0), ...events('new', 80, 64)]
+            const batch = guardGap ? [...events('old', 100, 80), ...events('new', 80, 5)]
+                : encryptedAutomatic ? [...events('old', 100, 0), ...events('new', 80, 64)]
                 : automaticGuarded ? [...events('old', 100, 80), ...events('new', 80, 0), failedDisplay]
                 : [...events('old', automatic ? 1 : 1310, automatic ? 0 : 6),
                     ...events('new', automatic ? 1 : scenario === 'uncertain' ? 3 : 14, automatic || scenario === 'uncertain' ? 0 : 5)];
@@ -712,7 +720,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(queries.mock.calls.filter(([statement]) => statement.trimStart().startsWith('WITH scoped AS')).length).toBe(1);
             const flag = await list(true);
             const written = await counts();
-            if (scenario === 'restore' || scenario === 'restore Off' || scenario === 'guard at final share') {
+            if (guardGap) {
+                const ownGap = scenario === 'guard with its own event gap';
+                expect.soft(flag?.steps).toMatchObject({ hold: ownGap ? 'uncertain' : 'restored',
+                    nextLookAtMs: ownGap ? startAt + 2 * hour : null, guards: [{ last: {
+                        judgment: ownGap ? 'uncertain' : 'worse', original: { value: 80 / 100, people: 100 },
+                        challenger: ownGap ? { value: 1, people: 5 } : { value: 5 / 80, people: 80 },
+                    } }] });
+                expect(flag?.serving?.rules).toEqual([ownGap ? rollout(10) : originalRule]);
+                expect(written).toEqual(ownGap ? before : [before[0]! + 1, before[1]! + 1]);
+            } else if (scenario === 'restore' || scenario === 'restore Off' || scenario === 'guard at final share') {
                 expect(flag?.serving?.rules).toEqual([originalRule]);
                 if (scenario === 'restore') expect(flag?.serving?.test?.state).toBe('stopped');
                 expect(flag?.steps).toMatchObject({ hold: 'restored', nextLookAtMs: null, guards: [{ last: {
@@ -1745,15 +1762,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
         expect([...versions.values()].map(list => list.length)).toEqual([visitorsPerVersion, visitorsPerVersion]);
         const enrolledVisitors = [...versions.values()].flat();
-        const batch = enrolledVisitors.flatMap(({ testId, versionId, visitorId, allocationRevision }) => {
+        const batch = enrolledVisitors.flatMap(({ testId, versionId, visitorId, allocationRevision }, index) => {
             const context = { kind: 'test', testId, round: 1, version: versionId, visitorId, allocationRevision };
             return [
                 { name: '$version', id: visitorId, actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] },
                 ...(autoKeep ? [{ name: '$version', id: `shown-${visitorId}`, actorId: visitorId,
                     versionContext: [{ ...context, outcome: 'shown' }] }] : []),
-                ...(autoKeep && versionId === 'b' ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
+                ...(autoKeep && (versionId === 'b' || (missingPageEvent && index === 1)) ? [{ name: 'purchase', id: `purchase-${visitorId}`, actorId: visitorId,
                     versionContext: [context] }] : []),
-                ...(missingPageEvent && versionId === 'a' ? [{
+                ...(missingPageEvent && index === 0 ? [{
                     name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, id: `missing-${visitorId}`, actorId: visitorId,
                     properties: { ruleId: 'buy-button', event: 'purchase', path: '/' }, versionContext: [context],
                 }] : []),
@@ -2220,7 +2237,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 } }]);
                 if (missingPageEvent) {
                     expect(item.countedResults[0].result).toMatchObject({ keepVersion: null,
-                        goals: [{ versions: [{ version: 'a', value: null, range: null }, { version: 'b', value: 1 }] }] });
+                        goals: [{ versions: [{ version: 'a', n: visitorsPerVersion - 1, value: 1 / (visitorsPerVersion - 1), range: null }, { version: 'b', value: 1 }] }] });
                 }
                 if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
                 if (rollback) expect(item.countedResults[0].result).toMatchObject({ keepVersion: null, gaps: rollbackGaps });
