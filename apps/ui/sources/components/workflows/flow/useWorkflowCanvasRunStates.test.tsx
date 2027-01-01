@@ -183,7 +183,7 @@ describe('canvas run status', () => {
     await hook.unmount();
   });
 
-  it.each([2, 20])('opens only recorded branch decisions with %i unrelated steps', async unrelatedCount => {
+  it.each([2, 20])('opens only applicable branch decisions with %i unrelated steps', async unrelatedCount => {
     const code = (id: string): WorkflowBlock => ({ kind: 'code', id, code: 'return null;', input: [] });
     const nestedDefinition = createWorkflowDefinitionFixture({
       blocks: [{
@@ -202,10 +202,18 @@ describe('canvas run status', () => {
           when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
           then: [code('loop-taken')], otherwise: [code('loop-untaken')],
         }],
+      }, {
+        kind: 'if', id: 'failure-only', runWhen: 'failure',
+        when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
+        then: [code('failure-then')], otherwise: [code('failure-otherwise')],
+      }, {
+        kind: 'if', id: 'in-flight',
+        when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
+        then: [code('in-flight-then')], otherwise: [code('in-flight-otherwise')],
       }, ...Array.from({ length: unrelatedCount }, (_, index) => code(`unrelated-${index}`))],
     });
     const run = createWorkflowRunSummaryFixture({
-      id: 'run-1', ownerAccountId: 'canvas-owner', origin: { kind: 'direct' }, state: 'succeeded',
+      id: 'run-1', ownerAccountId: 'canvas-owner', origin: { kind: 'direct' }, state: 'running',
     });
     const snapshot = await createWorkflowRunListStorageFixture({ runs: [run], definition: nestedDefinition });
     const keyCensus = snapshot.keyCensusByRunId[run.id];
@@ -223,13 +231,16 @@ describe('canvas run status', () => {
       ['round', 'loop', '0', 'loop', 'repeat', [...loopScope]],
       ['loop-if', 'round', '0', 'if', 'in-loop', [...loopScope], 'then'],
       ['loop-code', 'loop-if', '0', 'code', 'loop-taken', [...loopScope]],
+      ['skipped-if', 'root', '2', 'if', 'failure-only'],
+      ['running-if', 'root', '3', 'if', 'in-flight'],
       ...Array.from({ length: unrelatedCount }, (_, index) => [
-        `unrelated-${index}`, 'root', String(index + 2), 'code', `unrelated-${index}`,
+        `unrelated-${index}`, 'root', String(index + 4), 'code', `unrelated-${index}`,
       ] as const),
     ];
     const rows = entries.map(([id, parentRecordId, memberOrdinal, blockKind, blockId, scope = [], selected], sequence) => {
       const index = createWorkflowInvocationIndexFixture({
-        id, runId: run.id, parentRecordId, memberOrdinal, sequence: String(sequence), lifecycle: 'completed',
+        id, runId: run.id, parentRecordId, memberOrdinal, sequence: String(sequence),
+        lifecycle: id === 'skipped-if' ? 'skipped' : id === 'running-if' || id === 'root' ? 'running' : 'completed',
       });
       const progress = WorkflowProgressEnvelopeV1Schema.parse({
         kind: 'happier.workflow-progress.v1', blockKind, attempt: index.attempt, logicalInvocationRecordId: id,
@@ -276,6 +287,8 @@ describe('canvas run status', () => {
         expect(detail?.run.id).toBe(run.id);
         expect(history.failure).toBeNull();
         expect(states?.get('outside')?.[0]?.lifecycle).toBe('completed');
+        expect(states?.get('failure-only')?.[0]?.lifecycle).toBe('skipped');
+        expect(states?.get('in-flight')?.[0]?.lifecycle).toBe('running');
         expect(states?.get('inner-taken')?.[0]).toMatchObject({ invocationId: 'nested-code', lifecycle: 'completed' });
         expect(states?.get('loop-taken')?.[0]).toMatchObject({ invocationId: 'loop-code', lifecycle: 'completed' });
         expect(states?.get('inside')?.[0]?.selectedBranch).toBe('otherwise');
@@ -292,7 +305,7 @@ describe('canvas run status', () => {
         const read = input as { progressEnvelopes?: boolean; invocationId?: string; invocationIds?: string[] };
         return read.progressEnvelopes ? read.invocationIds ?? [read.invocationId ?? 'all'] : [];
       });
-      expect(opened.sort()).toEqual(['inner', 'loop-if', 'outer']);
+      expect(opened.sort()).toEqual(['inner', 'loop-if', 'outer', 'running-if']);
       // A live update writes the Run's lean row; the opened detail stays as it was read.
       await act(async () => storage.getState().upsertWorkflowRuns([
         workflowRunRowFromSummary({ ...run, state: 'failed', revision: run.revision + 1 }),

@@ -931,7 +931,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                 continue;
             }
             record(child.id, resolved);
-            if (resolved.children?.kind === 'conditionalBlocks'
+            if (child.lifecycle !== 'skipped' && resolved.children?.kind === 'conditionalBlocks'
                 && resolved.children.block.then.length > 0 && resolved.children.block.otherwise.length > 0) {
                 params.onUnopenedBranch?.(child);
             }
