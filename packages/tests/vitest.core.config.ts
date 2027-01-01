@@ -4,6 +4,9 @@ import { defineConfig, mergeConfig } from 'vitest/config';
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
 import { createUiProductionHooksVitestConfig } from './vitest.uiProductionHooks';
 
+const qaBedHomeJourney = 'src/testkit/qaBed/seedQaBedAccount.test.ts';
+const featureExcludes = resolveVitestFeatureTestExcludeGlobs();
+
 export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
   test: {
     ...resolveVitestWorkers(),
@@ -13,6 +16,7 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
         extends: true,
         test: {
           name: 'core-in-process',
+          exclude: [qaBedHomeJourney, ...featureExcludes],
           // These tests create their own build fixtures; CI prepared only the journey workspace.
           env: {
             HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
@@ -32,6 +36,7 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
         test: {
           name: 'core-journeys',
           include: [
+            qaBedHomeJourney,
             'suites/core-layer/**/*.test.ts',
             'suites/core-e2e/**/*.test.ts',
           ],
@@ -39,7 +44,7 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
         },
       },
     ],
-    exclude: [...resolveVitestFeatureTestExcludeGlobs()],
+    exclude: featureExcludes,
     testTimeout: 180_000,
     hookTimeout: 180_000,
     globals: false,
