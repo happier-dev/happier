@@ -1051,7 +1051,11 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       serviceId: 'claude-subscription', profileId, sessionId, refusedCredential: { credentialRevision },
     });
     let oauth = 0;
-    vi.stubGlobal('fetch', vi.fn(async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (new URL(url).pathname.endsWith('/oauth/profile')) return Response.json({
+        account: { uuid: 'work', has_claude_max: true },
+        organization: { uuid: 'stand-in-organization', rate_limit_tier: 'max_5x' },
+      });
       oauth += 1;
       return Response.json({
         access_token: `stand-in-claude-access-${oauth}`, refresh_token: `stand-in-claude-refresh-${oauth}`, expires_in: 3600,
