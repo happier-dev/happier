@@ -13,6 +13,7 @@ import { OnlyYou } from '@/components/workflows/repeat/OnlyYou';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -68,8 +69,10 @@ export function KeepAsBotView(props: KeepAsBotViewProps & CustomModalInjectedPro
                     <View style={styles.marks}>{props.facts.map(fact => <Icon key={fact.icon} name={fact.icon} size={17} color={theme.colors.text.secondary} />)}</View>
                 </View>
                 <HappierPressable testID="keep-as-bot.face" accessibilityRole="button" accessibilityLabel={t('bots.keep.anotherFace')} disabled={pending}
-                    onPress={props.onAnotherFace} style={styles.face}>
-                    <SessionBotFace facts={faceFacts} size={phone ? FACE_PX.phone : FACE_PX.wide} />
+                    onPress={props.onAnotherFace} style={({ pressed }) => [styles.face, pressed ? styles.facePressed : null]}>
+                    {({ hovered }) => <View style={[styles.faceRound, hovered ? styles.faceHovered : null]}>
+                        <SessionBotFace facts={faceFacts} size={phone ? FACE_PX.phone : FACE_PX.wide} />
+                    </View>}
                 </HappierPressable>
             </View>
             <View style={phone ? styles.wordsPhone : styles.words}>
@@ -110,7 +113,7 @@ const styles = StyleSheet.create((theme) => ({
     wordsPhone: { alignSelf: 'stretch' },
     paper: {
         width: 236, height: 276, padding: 18, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.default,
-        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[4]),
+        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[5]),
     },
     paperPhone: { width: 218, height: 144, padding: 14 },
     sheet: { flex: 1 },
@@ -125,10 +128,10 @@ const styles = StyleSheet.create((theme) => ({
     lines: { gap: 7 },
     line: { height: 5, borderRadius: 3, backgroundColor: theme.colors.text.tertiary, opacity: 0.75 },
     marks: { flexDirection: 'row', gap: theme.space.s8, marginTop: 'auto' },
-    face: {
-        position: 'absolute', right: -26, bottom: -18, padding: theme.space.s8, borderRadius: 999,
-        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base,
-    },
+    face: { position: 'absolute', right: -26, bottom: -18 },
+    faceRound: { padding: theme.space.s8, borderRadius: 999, backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base },
+    faceHovered: { transform: [{ scale: 1.04 }] },
+    facePressed: { opacity: motionTokens.press.opacity },
     list: { marginTop: 18, gap: 13 },
     listPhone: { marginTop: theme.space.s12, gap: 7 },
     part: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
@@ -137,11 +140,11 @@ const styles = StyleSheet.create((theme) => ({
     swatch: { width: 28, height: 20, marginTop: 1, borderRadius: 5 },
     solid: {
         alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 1, borderColor: theme.colors.border.default,
-        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[1]),
+        backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[3]),
     },
     stroke: { width: 16, height: 3, borderRadius: 2, backgroundColor: theme.colors.text.tertiary },
     strokeShort: { width: 11, marginLeft: -5 },
-    dashedSwatch: { borderRadius: 5 },
+    dashedSwatch: { borderRadius: 5, backgroundColor: theme.colors.switch.track.inactive },
     out: {
         justifyContent: 'center', borderWidth: 1, borderColor: theme.colors.border.default, opacity: 0.5, transform: [{ rotate: '-9deg' }],
         backgroundColor: theme.dark ? theme.colors.surface.elevated : theme.colors.surface.base,
