@@ -851,11 +851,11 @@ describe('MachinePathBrowserModal', () => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
         const { ACTION_ID_FAMILIES_V1 } = await import('@happier-dev/protocol/actions/actionIds');
-        const confirmingContexts: ActionExecutorContext[] = [];
+        const confirmingContexts: Array<Readonly<{ context: ActionExecutorContext; aborted: boolean | undefined }>> = [];
         modalPromptMock.mockImplementation((...args: Parameters<typeof realModalPrompt>) => realModalPrompt(args[0], args[1], {
             ...args[2],
             onConfirmContext: context => {
-                confirmingContexts.push(context);
+                confirmingContexts.push({ context, aborted: context.signal?.aborted });
                 args[2]?.onConfirmContext?.(context);
             },
         }));
@@ -940,25 +940,33 @@ describe('MachinePathBrowserModal', () => {
         });
         await screen.pressByTestIdAsync(PATH_BROWSER_CREATE_FOLDER_TEST_ID);
         await waitForTestId(screen, 'web-prompt-input');
+        const directoryWriteAborts: boolean[] = [];
+        machineCreateDirectoryMock.mockImplementationOnce(async (_machineId, _path, options) => {
+            if (options && typeof options === 'object' && 'signal' in options && options.signal instanceof AbortSignal) {
+                directoryWriteAborts.push(options.signal.aborted);
+            }
+            return { success: true };
+        });
         await invokePrompt('files.createFolderPromptTitle', { value: 'allowed-agent-folder' });
         await invokePrompt('common.ok');
         expect(confirmingContexts).toHaveLength(2);
-        expect(confirmingContexts.at(-1)).toMatchObject({ surface: 'agent', authority: 'account_automation',
+        expect(confirmingContexts.at(-1)?.context).toMatchObject({ surface: 'agent', authority: 'account_automation',
             expectedAccountId: 'target-account', actionRequestId: `browser-agent-${agentInvocationNumber}` });
-        expect(confirmingContexts.at(-1)?.signal?.aborted).not.toBe(true);
+        expect(confirmingContexts.at(-1)?.aborted).not.toBe(true);
         await act(async () => {
             await vi.waitFor(() => {
                 expect(modalAlertMock.mock.calls.slice(1)).toEqual([]);
                 expect(folderActionRequests, JSON.stringify({ nativeRequests: machineRequests,
-                    alerts: modalAlertMock.mock.calls, confirmingActor: confirmingContexts.at(-1)?.surface,
-                    confirmingAuthority: confirmingContexts.at(-1)?.authority,
-                    hasOrdinaryChild: Boolean(confirmingContexts.at(-1)?.executeOrdinaryChildAction),
+                    alerts: modalAlertMock.mock.calls, confirmingActor: confirmingContexts.at(-1)?.context.surface,
+                    confirmingAuthority: confirmingContexts.at(-1)?.context.authority,
+                    hasOrdinaryChild: Boolean(confirmingContexts.at(-1)?.context.executeOrdinaryChildAction),
                 })).toContainEqual({ machineId: 'machine-1',
                     input: expect.objectContaining({ path: '/Users/leeroy/allowed-agent-folder' }) });
             });
         });
         expect(machineCreateDirectoryMock).toHaveBeenCalledWith('machine-1', '/Users/leeroy/allowed-agent-folder',
-            expect.objectContaining({ signal: expect.objectContaining({ aborted: false }) }));
+            expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(directoryWriteAborts).toEqual([false]);
     });
 
     it('shows a failed root-directory read as a retryable child error instead of an empty expanded root', async () => {
@@ -1206,6 +1214,9 @@ describe('MachinePathBrowserModal', () => {
         if (collapseAll) {
             await screen.pressByTestIdAsync('path-browser-more');
             await screen.pressByTestIdAsync('path-browser-collapse-all');
+            await act(async () => {
+                await vi.waitFor(() => expect(screen.findByTestId(toggle)?.props.accessibilityState?.expanded).toBe(false));
+            });
         } else {
             await screen.pressByTestIdAsync(toggle);
         }
