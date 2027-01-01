@@ -2914,7 +2914,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const replies = new EventEmitter();
       const stopBridge = openVoiceSession(wire as Parameters<typeof openVoiceSession>[0], 'hosted-computer-undo', 'conversation', {
         llm: createGeminiLlm({ model: 'gemini-2.5-flash-lite', apiKey: 'fixture' }),
-        stt() { throw new Error('The App already transcribed the audio'); },
+        stt: onEvent => ({ append() {}, commit() { onEvent({ type: 'final', text: 'What did you mark?' }); }, close() {} }),
         tts: { async *synthesize() {} },
       }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
       code => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true });
@@ -2930,8 +2930,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         ]));
         const frames = sent().slice(start);
         const done = once(replies, 'response.done', { signal: AbortSignal.timeout(3000) });
+        // The bridge hears the question itself; the App adds only its picture.
+        wire.emit('message', Buffer.from(JSON.stringify({ type: 'session.update', session: { output_modalities: ['text'], turn_detection: null } })));
+        wire.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.append', audio: Buffer.alloc(480).toString('base64') })));
+        wire.emit('message', Buffer.from(JSON.stringify({ type: 'input_audio_buffer.commit' })));
         wire.emit('message', Buffer.from(JSON.stringify(frames[0])));
-        wire.emit('message', Buffer.from(JSON.stringify({ type: 'session.update', session: { output_modalities: ['text'] } })));
         wire.emit('message', Buffer.from(JSON.stringify(frames[1])));
         expect((await done)[0].response.status).toBe('completed');
         emit({ type: 'response.created', event_id: `${id}_reply`, response: { id: `${id}_answer`, status: 'in_progress' } });
@@ -3403,6 +3406,114 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }
     },
   );
+
+  it('returns to listening after a shared Hold question fails and answers the next question without its picture', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { randomUUID } = await import('node:crypto');
+    const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+    const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+    const { openHostedVoiceCall, settleHostedVoiceEvents } = await import('@/voice/visual/hostedVoiceCall.testkit');
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+    const raster = await installVoicePictureCanvas();
+    type VoiceProviders = Parameters<typeof openVoiceSession>[3];
+    let recognize: Parameters<VoiceProviders['stt']>[0] | undefined;
+    let disposeBridge: (() => void) | undefined;
+    const bridgeEvents: string[] = [];
+    const modelInputs: Array<Parameters<VoiceProviders['llm']>[0]> = [];
+
+    class BridgeSocket extends XaiVoiceWebSocket {
+      private readonly wire = new EventEmitter();
+
+      override send(frame: string) {
+        super.send(frame);
+        disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'hold-with-picture', 'conversation', {
+          async *llm(messages) {
+            modelInputs.push(structuredClone(messages));
+            yield { text: 'The mark is in the corner.' };
+          },
+          stt(emit) {
+            recognize = emit;
+            return { append() {}, commit() {}, close() {} };
+          },
+          tts: { async *synthesize() { yield Buffer.alloc(4800); } },
+        }, defaultVoiceBridgeLimits, (type, fields) => {
+          bridgeEvents.push(type);
+          this.emit('message', { data: JSON.stringify({ ...fields, type, event_id: randomUUID() }) });
+        }, code => { throw new Error(code); }, undefined, {}, { imageInput: true });
+        this.wire.emit('message', Buffer.from(frame));
+      }
+    }
+
+    serveHostedVoiceCalls();
+    const call = await openHostedVoiceCall(environment, true, BridgeSocket);
+    const mount = new AbortController();
+    try {
+      const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+      const accountLifetime = captureActiveServerAccountScopeLifetime();
+      if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+      const shared = await feature.reviewComputerShare({
+        source: { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } },
+        access: 'see', processingDestination: 'Happier Voice',
+      }, { sourceId: 'shared-window', accountLifetime, signal: mount.signal }).share();
+      if (!('marks' in shared)) throw new Error('Expected the shared window');
+      const image = { width: 120, height: 80, scale: 1 };
+      const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
+      shared.marks.present(picture);
+      shared.marks.update(picture, 'person', [{ id: 'mark', kind: 'step', color: 'red', size: 's', at: { x: 90, y: 58 } }]);
+
+      const lifecycle = getVoiceSessionLifecycleController()!;
+      const pcm = Float32Array.from({ length: 2400 }, (_, index) => 0.19 * Math.sin(index / 10));
+      const releaseHold = async () => {
+        const hold = lifecycle.beginHoldToTalk(getVoiceSessionSnapshot().sessionId!);
+        if (!hold || !await hold.ready) throw new Error('Expected Hosted Voice to admit Hold');
+        await vi.waitFor(() => expect(call.speaker.processor.onaudioprocess).not.toBeNull());
+        call.speaker.emitInput(pcm);
+        await hold.release();
+      };
+      const picturesSent = () => call.sent().flatMap(event => event.item?.content ?? [])
+        .filter(part => part.type === 'input_image');
+      await releaseHold();
+      expect(picturesSent()).toHaveLength(1);
+      expect(bridgeEvents).toContain('conversation.item.created');
+      expect(call.replyRequests()).toBe(1);
+      expect(recognize).toBeTypeOf('function');
+      recognize!({ type: 'error' });
+      await settleHostedVoiceEvents();
+      expect(bridgeEvents).toContain('conversation.item.input_audio_transcription.failed');
+      expect.soft(getVoiceSessionSnapshot().mode).toBe('listening');
+      expect(modelInputs).toEqual([]);
+
+      const nextImage = { ...image, width: 140 };
+      const nextPicture = { id: 'next-frame', image: nextImage, uri: raster.noise(nextImage.width, nextImage.height) };
+      shared.marks.present(nextPicture);
+      shared.marks.update(nextPicture, 'person', [{ id: 'next-mark', kind: 'step', color: 'red', size: 's', at: { x: 25, y: 25 } }]);
+      const nextQuestion = 'Where is the new mark?';
+      await releaseHold();
+      expect(call.replyRequests()).toBe(2);
+      expect(picturesSent().map(part => part.image_url)).toEqual([picture.uri, nextPicture.uri]);
+      expect(call.sent().some(event => event.type === 'conversation.image.clear')).toBe(false);
+      recognize!({ type: 'final', text: nextQuestion });
+      await vi.waitFor(() => expect(call.speaker.sources[0]?.start).toHaveBeenCalled());
+      call.speaker.sources[0]!.onended?.();
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
+      expect(modelInputs).toHaveLength(1);
+      const userInput = modelInputs[0]!.filter(message => message.role === 'user');
+      expect(userInput.map(message => message.content).filter(Boolean)).toEqual([nextQuestion]);
+      const pictureLabels = new Map([
+        [picture.uri.split(',')[1], 'previous picture'],
+        [nextPicture.uri.split(',')[1], 'new picture'],
+      ]);
+      const modelPictures = userInput.flatMap(message => message.parts ?? [])
+        .flatMap(part => part.type === 'image' ? [pictureLabels.get(part.data) ?? 'unrecognized picture'] : []);
+      expect(modelPictures).toEqual(['new picture']);
+    } finally {
+      mount.abort();
+      disposeBridge?.();
+      await call.close();
+    }
+  });
 
   it('answers a new marked question while a send is open and retires the picture for the next turn', async () => {
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');

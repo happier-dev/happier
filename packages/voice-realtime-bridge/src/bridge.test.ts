@@ -1,10 +1,12 @@
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import { afterEach, expect, it, vi } from 'vitest';
 import { emptyHostedVoiceProviderUsage, voiceHeartbeatGraceMs, type HostedVoiceDeadlineCause } from '@happier-dev/protocol/voice/hostedVoice';
 import * as bridgeModule from './index.js';
+import { defaultVoiceBridgeLimits } from './limits.js';
+import { openVoiceSession } from './session.js';
 
 type Wire = { type: string; [key: string]: any }; // Deliberately loose external wire fixture.
 const cleanup: Array<() => void> = [];
@@ -1512,6 +1514,196 @@ const picture = { type: 'input_image', image_url: 'data:image/png;base64,AA==' }
 const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens: 1_000,
   outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
 const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
+
+it.each([
+  ['recognition fails', 'before commit'],
+  ['input is cleared', 'before commit'],
+  ['reply is cancelled', 'before commit'],
+  ['recognition is silent', 'before commit'],
+  ['recognition is silent', 'after the final'],
+  ['recognition is silent', 'while waiting for the final'],
+] as const)('retires the picture when %s (picture sent %s)', async (ending, timing) => {
+  const socket = new EventEmitter();
+  const send = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
+  const requests: bridgeModule.Message[][] = [];
+  const events: Array<{ type: string; fields?: object }> = [];
+  const recognizers: Array<(event: bridgeModule.SttEvent) => void> = [];
+  const unrelated = 'How many minutes are in an hour?';
+  const dispose = openVoiceSession(socket as unknown as WebSocket, 'spoken-picture', 'conversation', {
+    stt(emit) {
+      recognizers.push(emit);
+      return { append() {}, commit() {}, close() {} };
+    },
+    async *llm(messages) {
+      requests.push(structuredClone(messages));
+      yield { text: 'There are sixty.' };
+    },
+    tts: { async *synthesize() {} },
+  }, defaultVoiceBridgeLimits, (type, fields) => events.push({ type, fields }), code => {
+    throw new Error(code);
+  }, undefined, {}, { imageInput: true });
+  const sendPicture = () => send({ ...user, event_id: 'picture', item: { ...user.item, content: [picture] } });
+  try {
+    send({ type: 'session.update', session: { turn_detection: null } });
+    send(append);
+    const abandoned = recognizers[0]!;
+    if (timing === 'before commit') sendPicture();
+    send(commit);
+    if (ending === 'recognition fails') {
+      send(createText);
+      abandoned({ type: 'error' });
+      expect(events).toContainEqual({ type: 'conversation.item.input_audio_transcription.failed',
+        fields: { item_id: expect.any(String), error: { code: 'voice_stt_failed' } } });
+    } else if (ending === 'input is cleared') {
+      send(createText);
+      send({ type: 'input_audio_buffer.clear' });
+      expect(events).toContainEqual({ type: 'input_audio_buffer.cleared', fields: undefined });
+    } else if (ending === 'reply is cancelled') {
+      send(createText);
+      send({ type: 'response.cancel' });
+      abandoned({ type: 'final', text: 'What is in this picture?' });
+    } else {
+      if (timing === 'while waiting for the final') {
+        sendPicture();
+        send(createText);
+      }
+      abandoned({ type: 'final', text: '' });
+      if (timing === 'after the final') sendPicture();
+      if (timing !== 'while waiting for the final') send(createText);
+    }
+    expect(events).toContainEqual({ type: 'conversation.item.created', fields: { client_event_id: 'picture' } });
+    await new Promise(resolve => setImmediate(resolve));
+    expect.soft(requests, 'model runs for the abandoned input').toEqual([]);
+    if (ending === 'recognition is silent') {
+      expect.soft(events.filter(event => event.type === 'response.done').map(event => event.fields))
+        .toEqual([{ response: { id: expect.any(String), status: 'cancelled', output: [] } }]);
+    }
+
+    send(append);
+    send(commit);
+    send(createText);
+    recognizers.at(-1)!({ type: 'final', text: unrelated });
+    await vi.waitFor(() => expect(requests.at(-1)?.at(-1)).toEqual({ role: 'user', content: unrelated }));
+    expect(requests).toEqual([[{ role: 'user', content: unrelated }]]);
+  } finally {
+    dispose();
+  }
+});
+
+it.each(['typed question', 'tool result', 'picture continuation', 'picture continuation before empty recognition'] as const)(
+  'answers a %s without new spoken words',
+  async kind => {
+    const socket = new EventEmitter();
+    const send = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
+    const requests: bridgeModule.Message[][] = [];
+    const events: Array<{ type: string; fields?: object }> = [];
+    let recognize: ((event: bridgeModule.SttEvent) => void) | undefined;
+    const call = { id: 'check', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } };
+    const dispose = openVoiceSession(socket as unknown as WebSocket, 'wordless-speech', 'conversation', {
+      stt(emit) {
+        recognize = emit;
+        return { append() {}, commit() {}, close() {} };
+      },
+      async *llm(messages) {
+        requests.push(structuredClone(messages));
+        if (kind === 'tool result' && requests.length === 1) yield { calls: [call] };
+        else yield { text: 'Here is the answer.' };
+      },
+      tts: { async *synthesize() {} },
+    }, defaultVoiceBridgeLimits, (type, fields) => events.push({ type, fields }), code => {
+      throw new Error(code);
+    }, undefined, {}, { imageInput: true });
+    const text = 'Where is the red warning?';
+    try {
+      send({ type: 'session.update', session: { turn_detection: null, tools: [{ type: 'function', name: call.function.name }] } });
+      if (kind === 'tool result') {
+        send(user);
+        send(createText);
+        await vi.waitFor(() => expect(events).toContainEqual({
+          type: 'response.done',
+          fields: expect.objectContaining({ response: expect.objectContaining({
+            output: [expect.objectContaining({ type: 'function_call', call_id: call.id })],
+          }) }),
+        }));
+      }
+      if (kind !== 'picture continuation') {
+        send(append);
+        send(commit);
+      }
+      if (kind === 'tool result') {
+        send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.id, output: text } });
+      }
+      if (kind !== 'picture continuation') {
+        send({ ...user, event_id: 'spoken-picture', item: { ...user.item, content: [picture] } });
+        expect(events).toContainEqual({ type: 'conversation.item.created', fields: { client_event_id: 'spoken-picture' } });
+      }
+      if (kind === 'typed question') {
+        send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text }] } });
+      } else if (kind !== 'tool result') {
+        const updatedPicture = { ...picture, image_url: 'data:image/png;base64,AQ==' };
+        send({ ...user, item: { ...user.item, happier_continuation: true, content: [updatedPicture, { type: 'input_text', text }] } });
+      }
+      send(createText);
+      if (kind !== 'picture continuation') recognize!({ type: 'final', text: '' });
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(requests).toHaveLength(kind === 'tool result' ? 2 : 1);
+      expect(requests.at(-1)).toContainEqual(kind === 'typed question' ? { role: 'user', content: text }
+        : kind === 'tool result' ? { role: 'tool', tool_call_id: call.id, name: call.function.name, content: text }
+          : { role: 'user', content: '', parts: [{ type: 'image', mimeType: 'image/png', data: 'AQ==' }, { type: 'text', text }] });
+      expect(requests.at(-1)?.flatMap(message => message.role === 'user' ? message.parts ?? [] : []))
+        .not.toContainEqual({ type: 'image', mimeType: 'image/png', data: 'AA==' });
+    } finally {
+      dispose();
+    }
+  },
+);
+
+it('answers committed speech when the App cancels the reply it interrupted', async () => {
+  const socket = new EventEmitter();
+  const send = (event: object) => socket.emit('message', Buffer.from(JSON.stringify(event)));
+  const events: Array<{ type: string; fields?: object }> = [];
+  const requests: bridgeModule.Message[][] = [];
+  let recognize: ((event: bridgeModule.SttEvent) => void) | undefined;
+  const dispose = openVoiceSession(socket as unknown as WebSocket, 'committed-interruption', 'conversation', {
+    stt(emit) {
+      recognize = emit;
+      return { append() {}, commit() {}, close() {} };
+    },
+    async *llm(messages) {
+      requests.push(structuredClone(messages));
+      yield { text: 'I can help with that.' };
+    },
+    tts: { async *synthesize() { yield Buffer.alloc(4800); } },
+  }, defaultVoiceBridgeLimits, (type, fields) => events.push({ type, fields }), code => {
+    throw new Error(code);
+  });
+  const question = { role: 'user', content: 'Wait, read the warning first.' };
+  try {
+    send({ type: 'session.update', session: { turn_detection: { type: 'server_vad', create_response: false, interrupt_response: false } } });
+    send(user);
+    send(create);
+    await vi.waitFor(() => expect(events).toContainEqual({
+      type: 'response.output_audio.delta', fields: expect.objectContaining({ response_id: expect.any(String) }),
+    }));
+
+    send(append);
+    recognize!({ type: 'start' });
+    send(commit);
+    expect(events.some(event => event.type === 'input_audio_buffer.committed')).toBe(true);
+    send({ type: 'response.cancel' });
+    expect(events).toContainEqual({ type: 'output_audio_buffer.cleared',
+      fields: { response_id: expect.any(String) } });
+    send(createText);
+    recognize!({ type: 'final', text: question.content });
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(requests).toHaveLength(2);
+    expect(requests.at(-1)?.at(-1)).toEqual(question);
+  } finally {
+    dispose();
+  }
+});
 
 it.each(['spoken', 'typed'] as const)('keeps the %s question and both pictures together at the context limit', async kind => {
   const questions = ['Do not click Save. Read the red warning only.', 'Which button is next to that warning?'];

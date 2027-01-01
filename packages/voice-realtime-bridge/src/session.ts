@@ -14,7 +14,14 @@ import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedPro
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
-type TurnMedia = Map<Message, { bytes: number; attachedTextBytes: number; imageTokens: number; queued: boolean }>;
+type TurnMediaScope = 'turn' | 'pendingSpeech';
+type TurnMedia = Map<Message, {
+  bytes: number;
+  attachedTextBytes: number;
+  imageTokens: number;
+  queued: boolean;
+  scope: TurnMediaScope | undefined;
+}>;
 type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
@@ -180,7 +187,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     return true;
   }
 
-  function queueContextMessage(message: Message, attachedTextBytes = 0, scope?: 'turn'): boolean {
+  function queueContextMessage(message: Message, attachedTextBytes = 0, scope?: TurnMediaScope): boolean {
     const attached = message.role === 'user' ? message.parts : message.role === 'tool' ? message.image : undefined;
     const mediaBytes = attached === undefined ? 0 : Buffer.byteLength(JSON.stringify(attached)) + (
       message.role === 'user' ? ',"parts":'.length : ',"image":'.length
@@ -200,18 +207,19 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       }
       pendingContextBytes = retainedBytes;
     }
-    if (attached || scope === 'turn') {
+    if (attached || scope) {
       let imageTokens = 0;
       for (const part of Array.isArray(attached) ? attached : attached ? [attached] : []) {
         if (part.type === 'image') imageTokens += geminiHighImageResolution.tokens;
       }
-      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, queued: true });
+      turnMedia.set(message, { bytes: mediaBytes, attachedTextBytes, imageTokens, queued: true, scope });
     }
     return true;
   }
 
-  function releaseTurnMedia() {
+  function releaseTurnMedia(scope: TurnMediaScope = 'turn') {
     for (const [message, media] of turnMedia) {
+      if (scope === 'pendingSpeech' && (!media.queued || media.scope !== scope)) continue;
       if (media.queued) pendingContextBytes -= media.bytes;
       if (message.role === 'tool') delete message.image;
       else if (message.role === 'user') delete message.parts;
@@ -221,9 +229,25 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         messageBytesCache.delete(message);
         if (media.queued) pendingContextBytes -= previousBytes - messageJsonBytes(message);
       }
+      turnMedia.delete(message);
     }
-    turnMedia.clear();
-    turnMedia = new Map();
+    if (scope === 'turn') turnMedia = new Map();
+  }
+
+  function discardAudioInput() {
+    const discarded = input;
+    input = undefined;
+    uncommittedAudioBytes = 0;
+    stt?.close();
+    stt = undefined;
+    return discarded;
+  }
+
+  function settleEmptyResponse() {
+    releaseTurnMedia('pendingSpeech');
+    const id = randomUUID();
+    send('response.created', { response: { id, status: 'in_progress' } });
+    send('response.done', { response: { id, status: 'cancelled', output: [] } });
   }
 
   function beginPersonQuestion(message: Message, spoken = false) {
@@ -242,6 +266,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function cancel(responseId?: string, includeQueued = false) {
     if (!responseId || responseId === active?.id) exactSpeech = undefined;
     const id = active?.id ?? playingResponseId;
+    // A client barge-in cancels the previous reply while the new input finishes.
+    if (includeQueued && !responseId && !id && input?.committed) discardAudioInput();
     const turnId = active?.id ?? [...pendingTools.values()].find(group => group.media === turnMedia)?.responseId;
     if (responseId ? responseId === turnId : turnId !== undefined || includeQueued) releaseTurnMedia();
     if (!id || (responseId && responseId !== id)) return;
@@ -629,11 +655,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (closed) return;
     if (event.type === 'error') {
       warnVoiceBridge('speech recognition failed', 'voice_stt_failed', event.diagnostic);
-      stt?.close();
-      stt = undefined;
-      if (input) send('conversation.item.input_audio_transcription.failed', { item_id: input.id, error: { code: 'voice_stt_failed' } });
-      input = undefined;
-      uncommittedAudioBytes = 0;
+      const failed = discardAudioInput();
+      if (failed) {
+        releaseTurnMedia('pendingSpeech');
+        send('conversation.item.input_audio_transcription.failed', { item_id: failed.id, error: { code: 'voice_stt_failed' } });
+      }
       return;
     }
     if (!input) return;
@@ -665,15 +691,16 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         stt = undefined;
         return;
       }
-      if (event.text) {
-        const message = { role: 'user', content: event.text } as const;
-        beginPersonQuestion(message, true);
-        if (!queueContextMessage(message)) return;
-        responseReady = true;
+      if (!event.text) {
+        releaseTurnMedia('pendingSpeech');
+        if (requested) void respond(settleEmptyResponse);
+        return;
       }
-      if ((autoResponse && event.text) || (requested && (event.text || history.some(item => item.role === 'user')))) {
-        void respond();
-      }
+      const message = { role: 'user', content: event.text } as const;
+      beginPersonQuestion(message, true);
+      if (!queueContextMessage(message)) return;
+      responseReady = true;
+      if (autoResponse || requested) void respond();
     }
   }
 
@@ -788,10 +815,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           }
           break;
         case 'input_audio_buffer.clear':
-          stt?.close();
-          stt = undefined;
-          input = undefined;
-          uncommittedAudioBytes = 0;
+          discardAudioInput();
+          releaseTurnMedia('pendingSpeech');
           send('input_audio_buffer.cleared');
           break;
         case 'conversation.item.create': {
@@ -830,8 +855,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               sendInputError('voice_audio_input_unavailable');
               return;
             }
-            // A leading picture is the visual context for the already committed spoken question.
-            const freshQuestion = item.role === 'user' && firstImage !== 0 && item.happier_continuation !== true;
+            const continuation = item.happier_continuation === true;
+            const freshQuestion = item.role === 'user' && firstImage !== 0 && !continuation;
             if (hasImage && (active || [...pendingTools].some(([anchor, group]) =>
               group.results.size !== group.calls.length
               && (!group.ordinarySend || (!freshQuestion && !hasPersonQuestionAfter(history.indexOf(anchor)))),
@@ -855,9 +880,11 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               });
             }
             if (freshQuestion) beginPersonQuestion(message);
-            const scope = item.role === 'system' && item.happier_continuation === true ? 'turn' : undefined;
+            // A leading picture for speech needs the question's words before it can earn a response.
+            const pendingSpeech = hasImage && !content && !continuation;
+            const scope = pendingSpeech ? 'pendingSpeech' : item.role === 'system' && continuation ? 'turn' : undefined;
             if (!queueContextMessage(message, attachedTextBytes, scope)) return;
-            if (item.role === 'user') responseReady = true;
+            if (message.role === 'user' && !pendingSpeech) responseReady = true;
             if (hasImage && clientEventId) send('conversation.item.created', { client_event_id: clientEventId });
           } else if (item.type === 'force_message' && providers.tts && !dictation) {
             const text = Array.isArray(item.content) ? item.content.map(part => string(record(part).text)).join('') : '';
@@ -874,12 +901,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         case 'response.create': {
           textOutputRequested = readTextOutput(record(event.response).output_modalities) ?? sessionTextOutput;
           if (input?.committed) input.requested = true;
-          else void respond(() => {
-            // A speech endpoint can produce no words. Settle the request without running the model.
-            const id = randomUUID();
-            send('response.created', { response: { id, status: 'in_progress' } });
-            send('response.done', { response: { id, status: 'cancelled', output: [] } });
-          });
+          else void respond(settleEmptyResponse);
           break;
         }
         case 'response.cancel':
