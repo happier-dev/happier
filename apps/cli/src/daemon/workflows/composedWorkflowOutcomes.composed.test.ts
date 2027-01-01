@@ -56,6 +56,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ScmPullRequestSummarySchema } from '@happier-dev/protocol/scm/pullRequests';
 import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { encodeWorkflowRunDefinitionRevisionV1, readWorkflowTestOutcomeV1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -90,6 +91,8 @@ import { DurableWorkflowCoordinatorStore } from './production';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { reloadConfiguration } from '@/configuration';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+
+type ChecksOrigin = 'fork' | 'own repository' | 'unknown' | 'unavailable';
 
 async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Array; pictures?: 'all' | 'failed' | 'none' }>) {
   const { createFilmedBrowser, openFilmedPage } = await import('./workflowRunFilm.testkit');
@@ -165,7 +168,9 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
   const diagnostics: Array<{ runId: string; code: string }> = [];
   let onFinishing: ((publication: Promise<void>) => Promise<void>) | undefined;
 
-  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false) {
+  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false,
+    checksOrigin?: ChecksOrigin) {
+    const expectedState = passes ? 'succeeded' : 'failed';
     const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: null };
     if (!artifact || artifactOwner !== owner || savedBy !== author) {
@@ -178,7 +183,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
     }
     const runId = randomUUID();
     const { cause, triggerId: _triggerId, ...claimInputs } = buildWorkflowPullRequestAutomationFixture({
-      runId, headSha, definitionId, accountId: owner, directory, scopeSessionId: sessionId, triggerAsks, fork,
+      runId, headSha, definitionId, accountId: owner, directory, scopeSessionId: sessionId, triggerAsks, fork, checksEvent: checksOrigin !== undefined,
     });
     const { automationId } = claimInputs;
     const storageFixture = createWorkflowRunStorageTestkit({ runId, machineId, accountId: owner, state: 'claimed',
@@ -215,7 +220,15 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
     let published: Promise<void> | undefined;
     const interruption = new AbortController();
     if (restart) kit.provider.observePending(() => interruption.abort(new WorkflowRuntimeInterruption()));
-    const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
+    const readGithubPullRequestForAdmission: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['readGithubPullRequestForAdmission']> =
+      vi.fn(async ({ repository, number }) => checksOrigin === 'unavailable' ? null : ScmPullRequestSummarySchema.parse({
+        provider: { kind: 'github', name: 'GitHub', baseUrl: repository.deployment, nameWithOwner: repository.repository },
+        number, title: 'Pull request under test', url: `${repository.deployment}/${repository.repository}/pull/${number}`,
+        baseBranch: 'main', headBranch: 'change', headSha, state: 'open',
+        ...(checksOrigin === 'unknown' ? {} : { isCrossRepository: checksOrigin === 'fork' }),
+      }));
+    const createCoordinate = () => workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
+      ...(checksOrigin === undefined ? {} : { readGithubPullRequestForAdmission }),
       machineAdmissionTransport: async () => { throw new Error('Unexpected Machine relay for a retained Session'); },
       ...(browser ? { action: { executor: browser.executor,
         buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
@@ -269,6 +282,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
         return { followUps: published };
       },
     });
+    let coordinate = createCoordinate();
     const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, workflowDefinitionId: definitionId,
       ...claimInputs, accountCurrentness: currentness, automationCause: cause,
     };
@@ -297,19 +311,23 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
       await expect(coordinate({ ...claim, signal: interruption.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
       kit.provider.observePending(undefined);
       expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
+      expect(storage.run().state).toBe('running');
+      expect(repairHandoffs).toEqual([]);
+      coordinate = createCoordinate();
       const materializationsBeforeRecovery = kit.provider.stub.materializations.length;
       await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
-        .resolves.toMatchObject({ state: 'succeeded' });
+        .resolves.toMatchObject({ state: expectedState });
       await published;
       expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
       await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
-        .resolves.toMatchObject({ state: 'succeeded' });
+        .resolves.toMatchObject({ state: expectedState });
       await published;
       expect(kit.provider.stub.materializations.slice(materializationsBeforeRecovery).map(value => value.account?.accountId))
         .toEqual(expect.arrayContaining([CONFIGURED_ACCOUNT.accountId]));
     } else {
       await expect(coordinate(claim)).resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
     }
+    if (checksOrigin !== undefined) expect(readGithubPullRequestForAdmission).toHaveBeenCalledTimes(1);
     expect(notificationSeen).toBe(true);
     await published;
     if (locatorFailure) {
@@ -324,7 +342,7 @@ async function pullRequestPublicationFixture(filmed?: Readonly<{ film: Uint8Arra
       const missingControl = rowFor(storageFixture, 'save');
       if (!missingControl) throw new Error('Expected the failed Browser click');
       expect(openRowProgress(storageFixture, missingControl)).toMatchObject({ reason: { code: 'selector_not_found' } });
-      expect(repairHandoffs, fork ? 'fork after commit approval' : 'own pull request').toEqual(fork ? [] : [[missingControl.id]]);
+      for (const occurrences of repairHandoffs) expect(occurrences).toEqual([missingControl.id]);
     }
     const readFilms = async () => ({ finished: browser?.finishedFilms(), uploaded: uploadedFilms,
       local: browser ? await fsPromises.readdir(browser.directory) : [] });
@@ -472,14 +490,24 @@ it.each(['approve', 'reject'] as const)('looks for a repair once when the person
   else expect(kit.provider.statuses.get(head)).toMatchObject({ state: 'failure' });
 }, 120_000);
 
-it.each(['own pull request', 'approved fork'] as const)(
-  'applies automatic locator repair policy to a %s when the trigger runs by itself',
-  async source => {
+it.each([
+  { source: 'own pull request', searches: 1 },
+  { source: 'approved fork', needsReview: true, searches: 0 },
+  { source: 'checks event for a fork', checksOrigin: 'fork', searches: 0 },
+  { source: 'checks event for the same repository', checksOrigin: 'own repository', searches: 1 },
+  { source: 'reopened checks Run for a fork', checksOrigin: 'fork', restart: true, searches: 0 },
+  { source: 'reopened checks Run for the same repository', checksOrigin: 'own repository', restart: true, searches: 1 },
+  { source: 'checks event with unknown origin', checksOrigin: 'unknown', searches: 0 },
+  { source: 'checks event with no readable pull request', checksOrigin: 'unavailable', searches: 0 },
+] satisfies readonly { source: string; needsReview?: boolean; checksOrigin?: ChecksOrigin; restart?: boolean; searches: number }[])(
+  'applies automatic locator repair policy to a $source when the trigger runs by itself',
+  async ({ source, searches, needsReview = false, restart = false, checksOrigin }) => {
     const { commit, kit, requester, run } = await pullRequestPublicationFixture();
-    const fork = source === 'approved fork';
-    const head = commit(fork ? 'Missing control in admitted fork' : 'Missing control in own pull request');
+    const head = commit(`Missing control in ${source}`);
     kit.provider.setHead(head);
-    await run(head, requester, false, false, requester, false, fork, false, true);
+    const red = await run(head, requester, false, restart, requester, false, needsReview, false, true, checksOrigin);
+    expect(kit.asks).toHaveLength(0);
+    expect(red.repairHandoffs).toHaveLength(searches);
   },
 );
 

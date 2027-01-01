@@ -452,6 +452,7 @@ export function workflowDaemonProcess(input: Readonly<{
   materializeWithHomeSources?: boolean;
   materializationMachineAction?: Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]['callMachineAction'];
   readLaunchProfile?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile']>;
+  readGithubPullRequestForAdmission?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestForAdmission'];
   preparePullRequestPublication?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['preparePullRequestPublication'];
   onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
@@ -547,6 +548,7 @@ export function workflowDaemonProcess(input: Readonly<{
     copyScheduledProjectFiles: input.copyScheduledProjectFiles,
     resolveRequesterFolder: input.resolveRequesterFolder,
     workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
+    readGithubPullRequestForAdmission: input.readGithubPullRequestForAdmission,
     preparePullRequestPublication: input.preparePullRequestPublication,
     onCommittedTransition: input.onCommittedTransition ?? vi.fn(),
     onReviewEntered: input.onReviewEntered ?? vi.fn(),

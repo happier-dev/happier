@@ -250,6 +250,7 @@ export const WorkflowPrAdmissionReviewFactsV1Schema = lazyZodSchema(() => z.stri
   repository: z.string().check(z.minLength(1)),
   number: z.number().check(z.int(), z.positive()),
   author: z.optional(z.string().check(z.minLength(1))),
+  automaticLocatorRepair: z.optional(z.boolean()),
 }));
 
 /**

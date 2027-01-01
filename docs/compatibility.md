@@ -581,6 +581,14 @@ readers reject the new field instead of interpreting it as an unpinned
 workspace. The accepted snapshot uses the existing stored content envelope,
 binding and key placement.
 
+GitHub checks Runs keep the optional `automaticLocatorRepair` decision with
+their existing pull request admission facts. Only a pull request confirmed
+to come from the same repository permits automatic repair search. Older checks
+rows omit the field and resume with automatic search disabled. Pull request
+lifecycle Runs keep using their existing checkout review decision. Earlier
+strict readers reject checks rows carrying the field. Use matching 0.3 daemon
+and Protocol readers for those rows.
+
 GitLab Review preparation can pass the admitted head through Triage's exact-entry read and receive the matched retained revision in the response. Both fields are optional, and the historical revision stays out of retained observations. The closed Action shapes require matching development sources for this lookup.
 
 ## Environment-linked Workflow trigger readback (unreleased 0.3)

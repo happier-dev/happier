@@ -30,6 +30,8 @@ import { createCommittedContributedActionSchemaReader, projectDaemonContributedA
 import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { githubChecksSourceInstanceId, projectGithubChecksSourceEvents } from '../../../../../packages/plugins/scm-github/src/observations/githubChecksSource';
+import { projectGithubChecksCountsSurface } from '../../../../../packages/plugins/scm-github/src/triage/checks';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { activate, activateAccount } from '../../../../../packages/plugins/scm-github/src/activate';
@@ -50,6 +52,7 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
   directory: string;
   scopeSessionId?: string;
   fork?: boolean;
+  checksEvent?: boolean;
   triggerAsks?: boolean;
 }>) {
   const { runId, headSha, definitionId, accountId, directory, scopeSessionId, fork, triggerAsks } = input;
@@ -63,7 +66,14 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
     full_name: 'contributor/suite-fork',
     owner: { ...repository.owner, login: 'contributor' },
   } : repository;
-  const event = normalizeGithubWebhookDelivery({
+  const checksSource = { pullRequestNumber: GITHUB_PULL_REQUEST_RESPONSE.number, headSha, selection: 'all' as const };
+  const event = input.checksEvent ? projectGithubChecksSourceEvents({
+    repositoryId: String(repository.id), nameWithOwner: repository.full_name,
+  }, {
+    ...projectGithubChecksCountsSurface({ failed: 1, pending: 0, passed: 0, neutral: 0, unknown: 0 }),
+    observation: { ...checksSource, currentHeadSha: headSha, state: 'failed', complete: true, passed: false },
+  }).events.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksFailed)
+    : normalizeGithubWebhookDelivery({
     eventType: 'pull_request', providerDeliveryId: runId, receivedAtMs: 1,
     rawBody: new TextEncoder().encode(JSON.stringify({
       repository,
@@ -76,10 +86,10 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
       },
     })),
   }).automationEvents.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
-  if (!event) throw new Error('Expected the normalized pull request event');
+  if (!event) throw new Error('Expected the normalized GitHub event');
   const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
     sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
-    occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    occurrenceId: event.occurrenceId, occurredAt: 'occurredAtMs' in event ? event.occurredAtMs : event.providerOccurredAtMs ?? 1, payload: PluginJsonValueV2Schema.parse(event.payload) };
   const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
     occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
     evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } });
@@ -97,10 +107,12 @@ export function buildWorkflowPullRequestAutomationFixture(input: Readonly<{
     triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
         eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
-      definition: { v: 1, sourceInstanceId: `github:repository:${repository.id}`,
+      definition: { v: 1, sourceInstanceId: input.checksEvent
+        ? githubChecksSourceInstanceId(String(repository.id), checksSource) : `github:repository:${repository.id}`,
         defaultApprovalProfileId: triggerAsks ? 'builtin:external_restricted' : null,
         sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: String(repository.id),
-          owner: repository.owner.login, name: repository.name, nameWithOwner: repository.full_name } },
+          owner: repository.owner.login, name: repository.name, nameWithOwner: repository.full_name },
+          ...(input.checksEvent ? { checks: checksSource } : {}) },
         displayLabel: repository.full_name, filter: null, maximumObservationAgeMs: null },
     })),
   };

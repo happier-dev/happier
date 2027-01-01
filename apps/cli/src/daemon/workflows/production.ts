@@ -92,7 +92,7 @@ import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automa
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1, isGithubChecksEventV1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, materializeWorkflowRunActionLiteralEditV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -3625,7 +3625,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let admissionRevision = claim.expectedRevision;
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
         // The daemon starts without loading any plugin's code; only an event-started Run needs these.
-        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead,
+        const { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, readGithubPullRequestChecksHead,
           parseGithubRepositorySourceConfig } = await import('@happier-dev/plugins-scm-github/daemon');
         const payload = matchedOccurrence?.payload;
         const prPayload = isWorkflowJsonObject(payload) ? payload.pullRequest : undefined;
@@ -3634,7 +3634,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const knownPrEvent = id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle
           || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
           || id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestMerged;
-        const checksEvent = isGithubPullRequestChecksEvent(cause.evidence.eventRef);
+        const checksEvent = isGithubChecksEventV1(cause.evidence.eventRef);
         if (knownPrEvent || checksEvent || prPayload !== undefined) {
           const pr = ScmHostingPullRequestLifecycleV1Schema.safeParse(prPayload);
           const checks = checksEvent && isWorkflowJsonObject(payload) ? readGithubPullRequestChecksHead(id, payload.checks) : null;
@@ -3695,7 +3695,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 if (readAxiosResponseErrorCode(error) === 'run_not_found') return null;
                 throw error;
               });
-          // A fork or a source the forge cannot identify needs the person's review.
+          // Pull request lifecycle events from forks or unknown origins need the person's review.
           const needsReview = !mergeCommitSha && !checksEvent && (!pr.success
             || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
           const shouldConfirmHead = !recorded?.invocation && !needsReview && params.readGithubPullRequestForAdmission !== undefined;
@@ -3744,6 +3744,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
             let park = needsReview;
+            let checksAllowAutomaticLocatorRepair = false;
             if (shouldConfirmHead && githubRepository && params.readGithubPullRequestForAdmission) {
               const current = await params.readGithubPullRequestForAdmission({
                 repository: githubRepository, number: admissionFacts.data.number, ...(claim.signal ? { signal: claim.signal } : {}),
@@ -3753,13 +3754,17 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               });
               claim.signal?.throwIfAborted();
               if (current === null) {
-                park = true;
+                park = !checksEvent;
               } else if (current !== undefined) {
                 const commitMatches = mergeCommitSha
                   ? current.state === 'merged' && current.mergeCommitSha?.toLowerCase() === headSha.toLowerCase()
                   : current.headSha?.toLowerCase() === headSha.toLowerCase();
                 if (!commitMatches) return await refuseMissingPullRequestHead();
-                park = !mergeCommitSha && !checksEvent && current.isCrossRepository !== false;
+                if (checksEvent) {
+                  checksAllowAutomaticLocatorRepair = current.isCrossRepository === false;
+                } else {
+                  park = !mergeCommitSha && current.isCrossRepository !== false;
+                }
               }
             }
             const census = !restricted && accountWitness.mode === 'e2ee'
@@ -3782,7 +3787,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
               logicalInvocationRecordId: invocationId,
               wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
-              input: admissionFacts.data,
+              input: checksEvent
+                ? { ...admissionFacts.data, automaticLocatorRepair: checksAllowAutomaticLocatorRepair }
+                : admissionFacts.data,
               // Retain that the hold needs the person's answer in the same content as the eventual decision.
               ...(park ? { review: {} } : {}),
             };
@@ -4779,13 +4786,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
 
     async function allowsAutomaticLocatorRepair(store: DurableWorkflowCoordinatorStore): Promise<boolean> {
       if (pullRequestCause?.kind !== 'trigger' || pullRequestCause.triggerKind !== 'pluginEvent') return true;
+      const checksEvent = isGithubChecksEventV1(pullRequestCause.evidence.eventRef);
       try {
         const admission = await readPullRequestAdmission(store);
+        if (checksEvent) {
+          const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(admission?.progress.input);
+          return facts.success && facts.data.automaticLocatorRepair === true;
+        }
         // The person's approval of the checkout covers running the tests.
         return admission?.progress.review === undefined;
       } catch (error) {
-        // Other plugin events have no pull request admission row.
-        return readAxiosResponseErrorCode(error) === 'run_not_found';
+        // Other plugin events can run without a pull request admission row.
+        return !checksEvent && readAxiosResponseErrorCode(error) === 'run_not_found';
       }
     }
 
