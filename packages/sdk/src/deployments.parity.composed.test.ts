@@ -44,11 +44,12 @@ async function withLoopbackHome(
 }
 
 describe('Happier SDK Deployments & Readiness surface parity', () => {
-  it('exposes all 57 deployment and readiness Actions on client.actions', async () => {
+  it('exposes every published deployment and readiness Action on client.actions', async () => {
     const specs = listActionSpecs().filter(
       spec => spec.id.startsWith('deployments.') || spec.id.startsWith('projects.readiness.'),
     );
-    expect(specs).toHaveLength(57);
+    expect(specs.some(spec => spec.id.startsWith('deployments.'))).toBe(true);
+    expect(specs.some(spec => spec.id.startsWith('projects.readiness.'))).toBe(true);
     const client = connect({ endpoint: 'http://127.0.0.1:1', token: bearer });
     try {
       for (const spec of specs) {

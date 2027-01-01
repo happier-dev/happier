@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { getActionSpec, listActionSpecsForSurface } from './actionSpecs.js';
@@ -19,6 +19,12 @@ function readRenderedActionIds(markdown: string): readonly string[] {
 }
 
 describe('plugin Action reference generator', () => {
+  let markdown: string;
+
+  beforeAll(() => {
+    markdown = renderPluginActionReferenceMarkdown();
+  });
+
   it('loads and renders through standalone ESM without eager settings-cycle reads', () => {
     const source = new URL('./pluginActionReference.ts', import.meta.url).href;
     const output = execFileSync(process.execPath, [
@@ -36,7 +42,6 @@ describe('plugin Action reference generator', () => {
     const expectedActionIds = listActionSpecsForSurface('plugin')
       .map((spec) => spec.id)
       .sort();
-    const markdown = renderPluginActionReferenceMarkdown();
 
     expect(readRenderedActionIds(markdown)).toEqual(expectedActionIds);
     expect(markdown).toContain('context.services.actions.execute');
@@ -44,7 +49,6 @@ describe('plugin Action reference generator', () => {
   });
 
   it('separates plugin request admission from canonical decision/effect authority', () => {
-    const markdown = renderPluginActionReferenceMarkdown();
     const actionSpecs = listActionSpecsForSurface('plugin');
     const presentUserRows = actionSpecs.filter((spec) => spec.requiredAuthority === 'present_user');
     expect(presentUserRows.length).toBeGreaterThan(0);
@@ -74,7 +78,6 @@ describe('plugin Action reference generator', () => {
   });
 
   it('documents credential decision and conversational exceptions without granting security authority', () => {
-    const markdown = renderPluginActionReferenceMarkdown();
     for (const id of DECISION_ACTION_IDS) {
       const spec = getActionSpec(id);
       const credential = { spec, authority: 'account_automation' as const, surface: 'api', hasExternalCredential: true };
@@ -94,13 +97,10 @@ describe('plugin Action reference generator', () => {
   });
 
   it('keeps the published reference synchronized with the canonical registry', () => {
-    expect(readFileSync(actionReferencePath, 'utf8')).toBe(
-      renderPluginActionReferenceMarkdown(),
-    );
+    expect(readFileSync(actionReferencePath, 'utf8')).toBe(markdown);
   });
 
   it('renders per-action input guidance as a bold label rather than a heading so the TOC only lists actions', () => {
-    const markdown = renderPluginActionReferenceMarkdown();
     const actionIds = readRenderedActionIds(markdown);
     expect(actionIds.length).toBeGreaterThan(0);
     expect(markdown.match(/^### Input guidance$/gmu)).toBeNull();
