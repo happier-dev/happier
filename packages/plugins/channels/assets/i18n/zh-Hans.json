@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "绑定到此会话的对话将显示在这里。",
   "plugins.channels.session.loadingTitle": "正在加载外部对话",
   "plugins.channels.session.errorTitle": "外部对话不可用",
+  "plugins.channels.session.errorOtherComputerDescription": "如果此处选择的电脑属于他人，请改选你自己的电脑。",
   "plugins.channels.settings.connections": "连接",
   "plugins.channels.settings.connections.subtitle": "外部对话集成的帐户策略。",
   "plugins.channels.surface.connections": "连接",

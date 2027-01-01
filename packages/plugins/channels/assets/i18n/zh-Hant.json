@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "繫結至此工作階段的對話會顯示在這裡。",
   "plugins.channels.session.loadingTitle": "正在載入外部對話",
   "plugins.channels.session.errorTitle": "外部對話無法使用",
+  "plugins.channels.session.errorOtherComputerDescription": "如果此處選擇的電腦屬於他人，請改選你自己的電腦。",
   "plugins.channels.settings.connections": "連接",
   "plugins.channels.settings.connections.subtitle": "外部對話整合的帳戶策略。",
   "plugins.channels.surface.connections": "連線",

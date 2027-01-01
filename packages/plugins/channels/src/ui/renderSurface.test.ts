@@ -11076,7 +11076,7 @@ describe('Channels Session destination', () => {
   }, '9');
 
   async function mountSessionDestination(
-    sessionConversations: ResourceContent | 'unavailable',
+    sessionConversations: ResourceContent | 'unavailable' | PluginError,
     openSurface?: (view: unknown) => Promise<void>,
     executeAction?: PluginUiHostApi['executeAction'],
     launchInput?: RenderContext['launchInput'],
@@ -11102,6 +11102,7 @@ describe('Channels Session destination', () => {
               message: 'unavailable',
             });
           }
+          if (sessionConversations instanceof PluginError) throw sessionConversations;
           return sessionConversations;
         }
         if (localId === CONNECTIONS_RESOURCE.localId) return connectionsResource;
@@ -11438,6 +11439,35 @@ describe('Channels Session destination', () => {
         expect(mount.container.textContent).toContain('External conversations are unavailable');
       });
       expect(mount.container.textContent).not.toContain('Conversation connections');
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it('names the way forward when the selected computer could not get access to this Session', async () => {
+    // The host sends this same refusal for another Account's computer and for a failed access check,
+    // so the sentence is conditional and trying again stays.
+    const code = 'plugin_resource_session_access_unavailable';
+    const mount = await mountSessionDestination(new PluginError({ code, retryable: false, diagnostics: [{ code, severity: 'error' }] }));
+    try {
+      await vi.waitFor(() => {
+        expect(mount.container.textContent).toContain('External conversations are unavailable');
+      });
+      expect(mount.container.textContent).toContain('choose one of your own');
+      expect(mount.container.textContent).toContain('Try again');
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it('does not blame the selected computer for another failure', async () => {
+    const mount = await mountSessionDestination('unavailable');
+    try {
+      await vi.waitFor(() => {
+        expect(mount.container.textContent).toContain('External conversations are unavailable');
+      });
+      expect(mount.container.textContent).not.toContain('choose one of your own');
+      expect(mount.container.textContent).toContain('Try again');
     } finally {
       mount.unmount();
     }

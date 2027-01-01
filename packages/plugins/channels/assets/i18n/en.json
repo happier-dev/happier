@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "Conversations bound to this Session will appear here.",
   "plugins.channels.session.loadingTitle": "Loading external conversations",
   "plugins.channels.session.errorTitle": "External conversations are unavailable",
+  "plugins.channels.session.errorOtherComputerDescription": "If the computer selected here belongs to someone else, choose one of your own.",
   "plugins.channels.settings.connections": "Connections",
   "plugins.channels.settings.connections.subtitle": "Account policy for external conversation integrations.",
   "plugins.channels.surface.connections": "Connections",

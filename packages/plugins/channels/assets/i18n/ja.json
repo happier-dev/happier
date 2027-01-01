@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "このセッションに紐づく会話がここに表示されます。",
   "plugins.channels.session.loadingTitle": "外部の会話を読み込んでいます",
   "plugins.channels.session.errorTitle": "外部の会話は利用できません",
+  "plugins.channels.session.errorOtherComputerDescription": "ここで選択されているコンピューターがほかの人のものであれば、自分のコンピューターを選んでください。",
   "plugins.channels.settings.connections": "接続",
   "plugins.channels.settings.connections.subtitle": "外部会話統合のアカウント ポリシー。",
   "plugins.channels.surface.connections": "接続",

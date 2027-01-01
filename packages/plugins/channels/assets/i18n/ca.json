@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "Les converses vinculades a aquesta Sessió apareixeran aquí.",
   "plugins.channels.session.loadingTitle": "S’estan carregant les converses externes",
   "plugins.channels.session.errorTitle": "Les converses externes no estan disponibles",
+  "plugins.channels.session.errorOtherComputerDescription": "Si l’ordinador seleccionat aquí és d’una altra persona, tria’n un de teu.",
   "plugins.channels.settings.connections": "Connexions",
   "plugins.channels.settings.connections.subtitle": "Política de comptes per a integracions de converses externes.",
   "plugins.channels.surface.connections": "Connexions",

@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "As conversas associadas a esta Sessão aparecerão aqui.",
   "plugins.channels.session.loadingTitle": "A carregar conversas externas",
   "plugins.channels.session.errorTitle": "As conversas externas estão indisponíveis",
+  "plugins.channels.session.errorOtherComputerDescription": "Se o computador selecionado aqui for de outra pessoa, escolha um dos seus.",
   "plugins.channels.settings.connections": "Conexões",
   "plugins.channels.settings.connections.subtitle": "Política de conta para integrações de conversas externas.",
   "plugins.channels.surface.connections": "Conexões",

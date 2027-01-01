@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "Mit dieser Session verknüpfte Unterhaltungen werden hier angezeigt.",
   "plugins.channels.session.loadingTitle": "Externe Unterhaltungen werden geladen",
   "plugins.channels.session.errorTitle": "Externe Unterhaltungen sind nicht verfügbar",
+  "plugins.channels.session.errorOtherComputerDescription": "Wenn der hier ausgewählte Rechner jemand anderem gehört, wähle einen deiner eigenen.",
   "plugins.channels.settings.connections": "Verbindungen",
   "plugins.channels.settings.connections.subtitle": "Kontorichtlinie für Integrationen externer Unterhaltungen.",
   "plugins.channels.surface.connections": "Verbindungen",

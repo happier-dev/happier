@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "Rozmowy powiązane z tą Sesją pojawią się tutaj.",
   "plugins.channels.session.loadingTitle": "Wczytywanie rozmów zewnętrznych",
   "plugins.channels.session.errorTitle": "Rozmowy zewnętrzne są niedostępne",
+  "plugins.channels.session.errorOtherComputerDescription": "Jeśli wybrany tutaj komputer należy do kogoś innego, wybierz jeden ze swoich.",
   "plugins.channels.settings.connections": "Znajomości",
   "plugins.channels.settings.connections.subtitle": "Polityka konta dotycząca integracji rozmów zewnętrznych.",
   "plugins.channels.surface.connections": "Połączenia",

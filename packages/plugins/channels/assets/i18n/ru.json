@@ -277,6 +277,7 @@
   "plugins.channels.session.emptyDescription": "Разговоры, привязанные к этой сессии, появятся здесь.",
   "plugins.channels.session.loadingTitle": "Загрузка внешних разговоров",
   "plugins.channels.session.errorTitle": "Внешние разговоры недоступны",
+  "plugins.channels.session.errorOtherComputerDescription": "Если выбранный здесь компьютер принадлежит кому-то другому, выберите один из своих.",
   "plugins.channels.settings.connections": "Соединения",
   "plugins.channels.settings.connections.subtitle": "Политика учетной записи для интеграции внешних разговоров.",
   "plugins.channels.surface.connections": "Подключения",

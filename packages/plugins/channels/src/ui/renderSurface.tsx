@@ -16005,9 +16005,12 @@ function SessionConversationsSurface(props: Readonly<{
         testID="channels-session-conversations-error"
         kind="unavailable"
         title={t('plugins.channels.session.errorTitle', 'External conversations are unavailable')}
-        description={parsed === undefined
-          ? undefined
-          : parseResourceErrorMessage(parsed.reason, t, 'binding')}
+        description={parsed !== undefined
+          ? parseResourceErrorMessage(parsed.reason, t, 'binding')
+          // The computer's Account may not read this session, or its access check failed for now: one code says both.
+          : [resource.error?.code, ...resource.error?.diagnostics ?? []].includes('plugin_resource_session_access_unavailable')
+            ? t('plugins.channels.session.errorOtherComputerDescription', 'If the computer selected here belongs to someone else, choose one of your own.')
+            : undefined}
         action={(
           <Action.Refresh
             title={t('plugins.channels.surface.tryAgain', 'Try again')}
