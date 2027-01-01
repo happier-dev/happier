@@ -9838,7 +9838,8 @@ export function useSessionComposerController({
                                 snapshot: sourceComposerSubmissionSnapshot,
                                 attachmentDraftIds: localAttachmentReferenceIds,
                                 ...(hasHomePictureDrafts ? { heldAttachmentDraftIds: submittedAttachmentDrafts.map(draft => draft.id) } : {}),
-                                signal: composerPluginActionScopeSignal,
+                                // The Session presentation owns Send across catalog refreshes.
+                                signal: callerSignal,
                                 route: {
                                     kind: 'session',
                                     ref: { kind: 'session', sessionId },

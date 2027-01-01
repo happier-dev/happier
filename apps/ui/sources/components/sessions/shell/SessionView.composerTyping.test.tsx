@@ -173,7 +173,11 @@ let sentMessageAtHome = false;
 let pendingReadRefused = false;
 let sideChatBindingCase = false;
 let publishCase = false;
-let heldPlanModeWrite: { issued: (string | null)[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
+let heldPlanModeWrite: {
+  issued: (string | null)[];
+  started: ReturnType<typeof createDeferred<void>>;
+  acknowledge: ReturnType<typeof createDeferred<void>>;
+} | null = null;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
 let restoreWebStorage: (() => void) | null = null;
 beforeEach(({ task }) => {
@@ -262,6 +266,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
       const mode = patch.ownerMetadata.v.runtime?.sessionModeOverrideV1 ?? patch.ownerMetadata.v.runtime?.acpSessionModeOverrideV1;
       if (mode) {
         heldPlanModeWrite.issued.push(mode.modeId);
+        heldPlanModeWrite.started.resolve();
         await heldPlanModeWrite.acknowledge.promise;
       }
       return Response.json(SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true, metadataLayoutVersion: 1,
@@ -1521,7 +1526,12 @@ describe('SessionView composer typing', () => {
     const { submitSessionDraft } = await import('../composer/submitSessionDraft');
     const scope = runtime.accountScope;
     if (!scope) throw new Error('Expected the restored composer Account');
-    const modeWrite = { issued: [] as (string | null)[], acknowledge: createDeferred<void>() };
+    const modeWrite = { issued: [] as (string | null)[], started: createDeferred<void>(), acknowledge: createDeferred<void>() };
+    const catalogReply = createDeferred<typeof composerProjection>();
+    if (!cancel) {
+      composerInventoryEnabled = true;
+      pendingComposerProjections.set('m1', catalogReply);
+    }
     heldPlanModeWrite = modeWrite;
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
       runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
@@ -1547,12 +1557,20 @@ describe('SessionView composer typing', () => {
       await renderer.act(async () => {
         send = submitSessionDraft({ sessionTarget: { ...scope, sessionId: 's1' }, sendOptions: {} });
       });
-      await vi.waitFor(() => expect(modeWrite.issued).toEqual(['plan']));
+      await Promise.race([modeWrite.started.promise, send]);
+      expect(modeWrite.issued).toEqual(['plan']);
       expect(sentTexts).toHaveLength(0);
       expect(composerText(findAgentInput(screen))).toBe(draft);
       if (cancel) {
         await screen.unmount();
         unmounted = true;
+      } else {
+        const catalogIsCurrent = () => screen.tree.findByType(SessionComposerAgentInput).props.agentCatalogIdentity?.current;
+        expect(catalogIsCurrent()).not.toBe(true);
+        // The same Session and Machine gain their Composer catalog while the mode save still waits.
+        await renderer.act(async () => { catalogReply.resolve(composerProjection); });
+        await vi.waitFor(() => expect(catalogIsCurrent()).toBe(true));
+        expect(sentTexts).toHaveLength(0);
       }
       await renderer.act(async () => {
         modeWrite.acknowledge.resolve();
@@ -1567,6 +1585,7 @@ describe('SessionView composer typing', () => {
         expect(sentTexts).toEqual(['prepare the winter sale']);
       }
     } finally {
+      catalogReply.resolve(composerProjection);
       modeWrite.acknowledge.resolve();
       heldPlanModeWrite = null;
       await send;
