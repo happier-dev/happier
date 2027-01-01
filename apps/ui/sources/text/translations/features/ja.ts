@@ -7706,6 +7706,7 @@ const filesPaneTranslations = { ja: {
             connectedEditorGoesThere: "送られるのはこのファイルだけです。保存すると戻ってきます。",
             computerOff: ({ machine }) => machine + " はオフです。",
             computerOffRead: "閲覧、共有、ダウンロードができます。",
+            computerOffKept: "オンになると、エージェントがこのファイルを変更できます。",
             computerOffWaits: "ファイルはそのコンピューターにあります。コンピューターが戻ると、ここで自動的に開きます。",
             chooseComputerToChange: "変更するコンピューターを選ぶ",
             toReadNoProject: "このファイルはどのプロジェクトにも含まれていないため、ここでは閲覧のみできます。",

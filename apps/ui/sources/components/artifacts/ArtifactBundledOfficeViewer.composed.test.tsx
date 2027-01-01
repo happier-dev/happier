@@ -347,6 +347,9 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
                 expect(screen.findByTestId(away)).toBeNull();
             } else {
                 await waitForHomeGovernance(() => expect(screen.findByTestId(away)).not.toBeNull());
+                // Somebody can still type in a kept file, so the line names only what waits for the computer.
+                expect(screen.getTextContent()).toContain('An agent can change this file once it’s on.');
+                expect(screen.getTextContent()).not.toContain('You can read, share and download.');
                 expect(screen.findByTestId(choose)).toBeNull();
                 if (format === 'docx' && mode === 'plain') {
                     const laptop = createMachineFixture({ id: 'laptop', presenceProtocolVersion: 1, activeAt: Date.now() });

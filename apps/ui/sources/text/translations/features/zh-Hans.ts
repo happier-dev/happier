@@ -7646,6 +7646,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             connectedEditorGoesThere: "只有这一个文件会发送过去，保存后就会回来。",
             computerOff: ({ machine }) => machine + " 已关闭。",
             computerOffRead: "你可以阅读、分享和下载。",
+            computerOffKept: "电脑开启后，智能体就可以修改此文件。",
             computerOffWaits: "文件在那台电脑上。电脑恢复后，它会在这里自动打开。",
             chooseComputerToChange: "选择一台电脑来修改",
             toReadNoProject: "此文件不在你的任何项目中，因此在这里只能阅读。",

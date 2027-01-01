@@ -7667,6 +7667,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             connectedEditorGoesThere: "只有這一個檔案會傳送過去，儲存後就會回來。",
             computerOff: ({ machine }) => machine + " 已關閉。",
             computerOffRead: "你可以閱讀、分享和下載。",
+            computerOffKept: "電腦開啟後，代理程式就可以修改此檔案。",
             computerOffWaits: "檔案在那台電腦上。電腦恢復後，它會在這裡自動開啟。",
             chooseComputerToChange: "選擇一台電腦來修改",
             toReadNoProject: "此檔案不在你的任何專案中，因此在這裡只能閱讀。",

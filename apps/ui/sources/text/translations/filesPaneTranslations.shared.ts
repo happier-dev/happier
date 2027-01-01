@@ -174,6 +174,7 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorGoesThere: string;
         computerOff: (params: { machine: string }) => string;
         computerOffRead: string;
+        computerOffKept: string;
         computerOffWaits: string;
         chooseComputerToChange: string;
         toReadNoProject: string;
@@ -479,6 +480,7 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorGoesThere: "This one file goes there, and comes back when you save.",
             computerOff: ({ machine }) => machine + " is off.",
             computerOffRead: "You can read, share and download.",
+            computerOffKept: "An agent can change this file once it’s on.",
             computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
             chooseComputerToChange: "Choose a computer to change it",
             toReadNoProject: "This file isn’t in one of your Projects, so it can only be read here.",

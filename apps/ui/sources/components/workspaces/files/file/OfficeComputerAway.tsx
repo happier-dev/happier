@@ -16,14 +16,19 @@ function describeAway({ machineName, runtime }: CheckoutReachability) {
 }
 
 /** The file stays on the page while its computer is off: what still works, and the way to change it where there is one. */
-export function OfficeComputerAwayLine({ reachability, onChooseComputer }: Readonly<{ reachability: CheckoutReachability; onChooseComputer?: () => void }>) {
+export function OfficeComputerAwayLine({ reachability, kept = false, onChooseComputer }: Readonly<{
+    reachability: CheckoutReachability;
+    /** A kept file is at the Home: a person can change it while that computer is off, an agent there can't. */
+    kept?: boolean;
+    onChooseComputer?: () => void;
+}>) {
     const { what, join } = describeAway(reachability);
     return (
         <SurfaceFreshnessLine
             testID="office-computer-off"
             glyph="cloud-slash"
             emphasis={what}
-            reason={join(what, t('files.pane.page.computerOffRead'))}
+            reason={join(what, t(kept ? 'files.pane.page.computerOffKept' : 'files.pane.page.computerOffRead'))}
             action={onChooseComputer
                 ? { label: t('files.pane.page.chooseComputerToChange'), look: 'button', onPress: onChooseComputer, testID: 'office-choose-computer' }
                 : undefined}

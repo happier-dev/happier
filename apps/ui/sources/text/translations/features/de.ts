@@ -7758,6 +7758,7 @@ const filesPaneTranslations = { de: {
             connectedEditorGoesThere: "Nur diese eine Datei geht dorthin und kommt zurück, wenn du speicherst.",
             computerOff: ({ machine }) => machine + " ist aus.",
             computerOffRead: "Du kannst lesen, teilen und herunterladen.",
+            computerOffKept: "Ein Agent kann diese Datei ändern, sobald der Computer wieder an ist.",
             computerOffWaits: "Die Datei liegt auf diesem Computer. Sie öffnet sich hier von selbst, sobald er wieder da ist.",
             chooseComputerToChange: "Computer zum Ändern wählen",
             toReadNoProject: "Diese Datei liegt in keinem deiner Projekte und kann hier nur gelesen werden.",

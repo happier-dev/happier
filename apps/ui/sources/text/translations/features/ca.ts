@@ -7749,6 +7749,7 @@ const filesPaneTranslations = { ca: {
             connectedEditorGoesThere: "Només hi va aquest fitxer, i torna quan el deses.",
             computerOff: ({ machine }) => machine + " està apagat.",
             computerOffRead: "Pots llegir, compartir i baixar.",
+            computerOffKept: "Un agent podrà canviar aquest fitxer quan l’ordinador torni a estar encès.",
             computerOffWaits: "El fitxer és en aquest ordinador. S’obrirà aquí tot sol quan l’ordinador torni.",
             chooseComputerToChange: "Tria un ordinador per canviar-lo",
             toReadNoProject: "Aquest fitxer no és a cap dels teus projectes, i per això aquí només es pot llegir.",
