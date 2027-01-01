@@ -5,6 +5,8 @@ import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCiph
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -1209,6 +1211,78 @@ describe('default Action executor mode and catalog contracts', () => {
         .toEqual([]);
     } finally { daemonAnswer = previousAnswer; }
   });
+
+  it.each(['delivered', 'waiting', 'different text', 'helper sidechain', 'helper recipient'] as const)(
+    'reconciles an encrypted composer Send after a lost reply and a Home conflict (%s)', async stored => {
+      const sessionId = 'encrypted-conflict';
+      const localId = 'composer-send';
+      const message = 'Go on';
+      const waiting = stored === 'waiting';
+      const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+      const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+      const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, active: true, metadata,
+      }), keys);
+      installSession(sessionId, metadata, serverId, 1, row);
+      const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+      await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(9)]]));
+      const cipher = encryption.getSessionEncryption(sessionId)!;
+      const encrypted = await cipher.encryptRaw({
+        role: 'user',
+        content: { type: 'text', text: stored === 'different text' ? 'Different text' : message },
+        ...(stored === 'helper recipient' ? { meta: withParticipantRecipientV1({}, { kind: 'execution_run', runId: 'helper' }) } : {}),
+      });
+      await answerSessionSendInputSchema();
+      const computer = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+        execute: () => { throw new Error('The lost response is provided by the HTTP boundary'); },
+      });
+      homes.answer(serverId, 'GET /v1/machines', { body: [computer.machine] });
+      await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({
+        ...computer.machine, active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+      })]);
+      const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      const baseline = createRootLayoutFeaturesResponse();
+      primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+        ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } },
+      } }) } });
+      let directSendIssued = false;
+      homes.answer(serverId, 'POST /v1/actions/session.message.send', { select: () => {
+        directSendIssued = true;
+        // The fallback still serves the captured Home after the Session leaves the local projection.
+        storage.setState({ sessions: {} });
+        return { status: 502, body: { error: 'invalid_request', code: 'action_outcome_unknown',
+          diagnostic: { reason: 'daemon_acknowledgement_lost' } } };
+      } });
+      const pendingPath = `/v2/sessions/${sessionId}/pending`;
+      const pendingInputs: unknown[] = [];
+      homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
+        pendingInputs.push(input);
+        return { status: 400, body: { error: 'invalid-params', code: 'session_input_idempotency_conflict' } };
+      } });
+      homes.answer(serverId, `GET /v2/sessions/${sessionId}/messages/by-local-id/${localId}`, {
+        select: (_, { url }) => {
+          const includesRetainedInput = new URL(url).searchParams.get('include') === SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1;
+          if (!directSendIssued || waiting && !includesRetainedInput) return { status: 404 };
+          return { body: { message: {
+            id: 'existing-input', seq: waiting ? 0 : 1, localId, createdAt: 1, messageRole: 'user',
+            ...(waiting ? {} : { turnStartWitnessId: 'started-turn' }),
+            ...(stored === 'helper sidechain' ? { sidechainId: 'helper' } : {}),
+            content: { t: 'encrypted', c: encrypted },
+          } } };
+        },
+      });
+      const authored = { sessionId, localId, message, reply: 'none' as const,
+        requestedAction: { v: 1 as const, kind: 'steer_if_active' as const } };
+      const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+      const result = await createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => authored })(
+        'session.message.send', authored, context());
+      expect(directSendIssued).toBe(true);
+      expect(pendingInputs, JSON.stringify(result)).toMatchObject([{ localId }]);
+      expect(result, JSON.stringify(result)).toMatchObject(stored === 'delivered' || waiting
+        ? { ok: true, result: { status: 'alreadyAccepted', localId } }
+        : { ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' } });
+    });
 
   async function preparePluginInputRefusal(sessionId: string, diagnostic?: object) {
     installSession(sessionId, { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' });
