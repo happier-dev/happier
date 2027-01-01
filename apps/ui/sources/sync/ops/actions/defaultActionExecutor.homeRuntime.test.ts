@@ -185,6 +185,44 @@ describe('UI connected Machine Home restart Action', () => {
     expect(access).not.toHaveBeenCalled();
   });
 
+  it('pre-warms the Account Action index off the Send path and reuses that exact warm index and transport on first select', async () => {
+    const serverId = await harness.addHome({ name: 'Warm Index Home', serverUrl: 'https://warm-index.test', accountId: 'alice' });
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+    const transport = await import('./actionAccountContext');
+    const artifactAccess = await import('@/sync/api/artifacts/apiArtifacts');
+    const automations = await import('./actionAutomations');
+    const capture = vi.spyOn(transport, 'captureActionAccountTransport');
+    const access = vi.spyOn(artifactAccess, 'createArtifactAccessApi');
+    onTestFinished(() => { capture.mockRestore(); access.mockRestore(); });
+
+    expect(typeof automations.warmUiActionAutomationIndexV1).toBe('function');
+    await automations.warmUiActionAutomationIndexV1({ serverId, accountId: 'alice' });
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(access).not.toHaveBeenCalled();
+
+    const account = await transport.captureLazyActionAccountContext(serverId);
+    onTestFinished(account.dispose);
+    const port = automations.createUiActionAutomationPortV1(account);
+    const selection = await port.select({ actionId: 'session.message.send', input: { sessionId: 's1', message: 'hi' },
+      context: { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: 'alice' } });
+    expect(selection).toMatchObject({ status: 'ready', before: [], after: [] });
+    // First Send hits the pre-warmed index with zero extra index HTTP requests and zero extra transport captures.
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+
+    // Snapshot recovery warms in the background so the next Send also incurs zero extra index HTTP requests.
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    publishHomeAccountChange(serverId, undefined, { source: 'snapshot' });
+    await waitForHomeGovernance(() => expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(2));
+    expect(await port.select({ actionId: 'session.message.send', input: { sessionId: 's1', message: 'hi2' },
+      context: { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: 'alice' } })).toMatchObject({ status: 'ready' });
+    expect(harness.requestsFor(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toHaveLength(2);
+  });
+
   it('defers an automation restart to durable approval and never dispatches a rejected task', async () => {
     const serverId = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://approval-restart.test', accountId: 'alice' });
     harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });

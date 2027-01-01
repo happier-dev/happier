@@ -1009,3 +1009,59 @@ it('W3B-08: skips readHomeFeatures on steady-state ready actions and reconciles 
   expect(seedCalls).toBe(2);
   expect(unsubscribeCalls).toBe(0);
 });
+
+it('pre-warms the index via warm(), coalesces concurrent select(), and skips seeding when workflows are disabled', async () => {
+  let seedCalls = 0;
+  let featureReads = 0;
+  let releaseSeed: (() => void) | undefined;
+  const row = {
+    automationId: 'auto-warm', triggerId: 'tr-warm', triggerRevision: 1,
+    workflowId: 'wf-warm', workflowRevision: 1, ownerAccountId: 'alice',
+    actionIds: ['session.message.send'], phase: 'after' as const,
+  };
+  const port = createActionAutomationPortV1({
+    accountId: 'alice',
+    readHomeFeatures: async () => {
+      featureReads += 1;
+      return { features: { workflows: { enabled: true } } };
+    },
+    seed: async () => {
+      seedCalls += 1;
+      await new Promise<void>(resolve => { releaseSeed = resolve; });
+      return { v: 1, rows: [row] };
+    },
+    settle: async () => {},
+  });
+
+  const args = { actionId: 'session.message.send', input: {}, context: { defaultSessionMachineId: 'machine-1' } };
+  const warmPromise = port.warm();
+  await Promise.resolve();
+  const concurrentSelect = port.select(args);
+  await Promise.resolve();
+  releaseSeed?.();
+  await warmPromise;
+  const first = await concurrentSelect;
+  expect(first.after.map(r => r.automationId)).toEqual(['auto-warm']);
+  expect(seedCalls).toBe(1);
+  expect(featureReads).toBe(1);
+
+  // Subsequent select hits the already-warm index with zero additional seed or feature reads.
+  const second = await port.select(args);
+  expect(second.after.map(r => r.automationId)).toEqual(['auto-warm']);
+  expect(seedCalls).toBe(1);
+  expect(featureReads).toBe(1);
+
+  // Disabled workflows skips seeding on warm() completely.
+  let disabledSeeds = 0;
+  const disabledPort = createActionAutomationPortV1({
+    accountId: 'alice',
+    readHomeFeatures: async () => ({ features: { workflows: { enabled: false } } }),
+    seed: async () => {
+      disabledSeeds += 1;
+      return { v: 1, rows: [] };
+    },
+    settle: async () => {},
+  });
+  await disabledPort.warm();
+  expect(disabledSeeds).toBe(0);
+});

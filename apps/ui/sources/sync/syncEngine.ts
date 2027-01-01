@@ -59,7 +59,7 @@ import {
     subscribeHomeCredentialChange,
 } from '@/sync/runtime/orchestration/homeAccountChange';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
-import { refreshUiActionAutomationsFromChangesV1 } from '@/sync/ops/actions/actionAutomations';
+import { refreshUiActionAutomationsFromChangesV1, warmUiActionAutomationIndexV1 } from '@/sync/ops/actions/actionAutomations';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { publishMachineContributionRegistryProjectionRefresh } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { invalidateSavedSecretCatalogProjection } from '@/sync/engine/settings/savedSecretCatalogEngine';
@@ -4625,7 +4625,21 @@ class Sync {
                     address,
                     readSessionOwnerMetadataView(session) ?? undefined,
                 );
-        }
+            }
+            if (!this.embedSessionScope && !isEmbedWindowContext() && address) {
+                const activeScope = getActiveServerAccountScope();
+                if (activeScope && areServerProfileIdentifiersEquivalent(address.serverId, activeScope.serverId)) {
+                    fireAndForget(whenLaunchUsable().then(async () => {
+                        if (this.embedSessionScope || isEmbedWindowContext()) return;
+                        const currentScope = getActiveServerAccountScope();
+                        if (currentScope && areServerAccountScopesEqual(currentScope, activeScope)) {
+                            await warmUiActionAutomationIndexV1(currentScope);
+                        }
+                    }), {
+                        tag: 'Sync.onSessionVisible.warmUiActionAutomationIndex',
+                    });
+                }
+            }
     }
 
         materializeExistingSessionDraft = async (
@@ -10746,6 +10760,11 @@ class Sync {
           fireAndForget(whenLaunchUsable().then(async () => {
               if (isCurrent()) await this.rearmSessionDraftWrites();
           }), { tag: 'Sync.rearmSessionDraftWrites' });
+          fireAndForget(whenLaunchUsable().then(async () => {
+              if (this.embedSessionScope || isEmbedWindowContext() || !isCurrent()) return;
+              const scope = getActiveServerAccountScope();
+              if (scope) await warmUiActionAutomationIndexV1(scope);
+          }), { tag: 'Sync.warmUiActionAutomationIndex' });
           await this.rearmPendingOutboxForActiveScope();
           if (this.serverScopeGeneration !== generation || this.credentials !== credentials) return;
 

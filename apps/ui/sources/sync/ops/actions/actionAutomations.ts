@@ -8,7 +8,8 @@ import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFe
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { captureActionAccountTransport, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { createUiWorkflowAction } from './workflowActionDeps';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { listCurrentUiContextContributedActionDefinitions } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -16,24 +17,34 @@ import { listCurrentUiContextContributedActionDefinitions } from '@/components/a
 type HostedIndex = Readonly<{
   token: string;
   port: ReturnType<typeof createActionAutomationHttpPortV1>;
+  warm(): Promise<void>;
   dispose(): void;
 }>;
+type HostedIndexInput = Readonly<{
+  serverId: string;
+  accountId: string;
+  token: string;
+  lifetime: LazyActionAccountContext['accountOnlyLifetime'];
+  initialTransport?: Awaited<ReturnType<typeof captureActionAccountTransport>>;
+}>;
 const indexes = new Map<string, HostedIndex>();
+const warming = new Map<string, Promise<void>>();
 const indexReader = answerReader(ActionAutomationIndexV1Schema);
 
-/** The Account owns the index; mounted executor instances borrow it. */
-export function createUiActionAutomationPortV1(account: LazyActionAccountContext,
-  checks: WorkflowActionAutomationChecksV1 = createUiWorkflowAction({ account,
-    listContributedActionDefinitions: listCurrentUiContextContributedActionDefinitions,
-  }).actionAutomationChecks): MatchingActionAutomationPortV1 {
-  const { serverId, accountId, credentials: { token }, accountOnlyLifetime: lifetime } = account;
+function ensureHostedUiActionAutomationIndex({ serverId, accountId, token, lifetime, initialTransport }: HostedIndexInput): HostedIndex {
   const key = serverAccountScopeKeySuffix({ serverId, accountId });
   const current = indexes.get(key);
-  if (current?.token === token) return bindWorkflowActionAutomationChecksV1(current.port, checks);
+  if (current?.token === token) {
+    initialTransport?.dispose();
+    return current;
+  }
   current?.dispose();
   let disposed = false;
+  const disposeController = new AbortController();
   let retirement: ReturnType<typeof lifetime.onRetire> | undefined;
-  let transport: ReturnType<typeof captureActionAccountTransport> | undefined;
+  let transport: ReturnType<typeof captureActionAccountTransport> | undefined = initialTransport
+    ? Promise.resolve(initialTransport)
+    : undefined;
   const clearTransport = () => {
     const previous = transport;
     transport = undefined;
@@ -65,11 +76,19 @@ export function createUiActionAutomationPortV1(account: LazyActionAccountContext
   };
   const port = createActionAutomationHttpPortV1({ accountId,
     readHomeFeatures: (signal, onWait) => getReadyServerFeatures({ serverId, signal, onWait }),
-    subscribe: (_apply, invalidate) => subscribeHomeAccountChange(event => {
-      if (event.changesCatchUp || event.feedPageConsumed) return;
-      if (event.source === 'connected' || event.source === 'snapshot'
-        || event.source === 'catch-up-pending' && !event.entityIds?.length) invalidate();
-    }, { serverIds: [serverId], includeCatchUpPending: 'recovery' }),
+    subscribe: (_apply, invalidate) => {
+      if (disposed) return () => {};
+      return subscribeHomeAccountChange(event => {
+        if (disposed) return;
+        if (event.changesCatchUp || event.feedPageConsumed) return;
+        if (event.source === 'connected' || event.source === 'snapshot') {
+          invalidate();
+          if (!disposed && lifetime.isCurrent()) void port.warm(disposeController.signal).catch(() => {});
+        } else if (event.source === 'catch-up-pending' && !event.entityIds?.length) {
+          invalidate();
+        }
+      }, { serverIds: [serverId], includeCatchUpPending: 'recovery' });
+    },
     request: async (path, init) => {
       init.signal?.throwIfAborted();
       const pending = readTransport();
@@ -100,15 +119,68 @@ export function createUiActionAutomationPortV1(account: LazyActionAccountContext
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    disposeController.abort();
     if (indexes.get(key)?.port === port) indexes.delete(key);
     retirement?.dispose();
     unsubscribeCredentials();
     port.dispose();
     clearTransport();
   };
-  indexes.set(key, { token, port, dispose });
+  const hosted: HostedIndex = { token, port, warm: () => port.warm(disposeController.signal), dispose };
+  indexes.set(key, hosted);
   retirement = lifetime.onRetire(dispose);
-  return bindWorkflowActionAutomationChecksV1(port, checks);
+  return hosted;
+}
+
+/** The Account owns the index; mounted executor instances borrow it. */
+export function createUiActionAutomationPortV1(account: LazyActionAccountContext,
+  checks: WorkflowActionAutomationChecksV1 = createUiWorkflowAction({ account,
+    listContributedActionDefinitions: listCurrentUiContextContributedActionDefinitions,
+  }).actionAutomationChecks): MatchingActionAutomationPortV1 {
+  const hosted = ensureHostedUiActionAutomationIndex({
+    serverId: account.serverId,
+    accountId: account.accountId,
+    token: account.credentials.token,
+    lifetime: account.accountOnlyLifetime,
+  });
+  return bindWorkflowActionAutomationChecksV1(hosted.port, checks);
+}
+
+/** Pre-warm the Account's Action Automation index off the Send critical path. */
+export async function warmUiActionAutomationIndexV1(scope: ServerAccountScope): Promise<void> {
+  if (isEmbedWindowContext()) return;
+  const canonicalServerId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
+  const canonicalScope: ServerAccountScope = { serverId: canonicalServerId, accountId: scope.accountId };
+  const key = serverAccountScopeKeySuffix(canonicalScope);
+  const existing = indexes.get(key);
+  if (existing) {
+    await existing.warm().catch(() => {});
+    return;
+  }
+  const inFlight = warming.get(key);
+  if (inFlight) {
+    await inFlight;
+    return;
+  }
+  const pending = (async () => {
+    const captured = await captureActionAccountTransport(canonicalScope);
+    if (!captured.accountLifetime.isCurrent()) {
+      captured.dispose();
+      return;
+    }
+    const hosted = ensureHostedUiActionAutomationIndex({
+      serverId: captured.accountLifetime.scope.serverId,
+      accountId: captured.accountLifetime.scope.accountId,
+      token: captured.credentials.token,
+      lifetime: captured.accountLifetime,
+      initialTransport: captured,
+    });
+    await hosted.warm();
+  })().catch(() => {}).finally(() => {
+    if (warming.get(key) === pending) warming.delete(key);
+  });
+  warming.set(key, pending);
+  await pending;
 }
 
 /** Whether a Before trigger applies when this Account starts a Session, from the Account's own index. */

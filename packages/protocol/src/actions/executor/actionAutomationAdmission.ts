@@ -209,6 +209,8 @@ export type ActionAutomationPortV1 = Readonly<{
   capability?: 'notEvaluated';
   prepareMatching?: ActionAutomationPrepareMatchingV1;
   select(args: ActionAutomationSelectArgsV1): Promise<ActionAutomationSelectionV1>;
+  /** Pre-warm the structural Action Automation index off the Action critical path. */
+  warm?: (signal?: AbortSignal) => Promise<void>;
   hasAfterActions?: (actionIds: readonly string[]) => Promise<boolean>;
   /** Whether an enabled Before trigger that reaches this Account names one of these Actions. */
   hasBeforeActions?: (actionIds: readonly string[]) => Promise<boolean>;
@@ -373,6 +375,7 @@ export function createActionAutomationPortV1(options: Readonly<{
 }>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void; applyUpdate(body: unknown): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
   retainConsent(row: ActionAutomationTriggerReferenceV1): void;
+  warm(signal?: AbortSignal): Promise<void>;
   readOwnActionTriggers(actionId: string, signal?: AbortSignal): Promise<ActionAutomationTriggerReferenceV1[]> }> {
   const buckets = new Map<string, ActionBucket>();
   const rowsByAutomation = new Map<string, readonly ActionAutomationIndexRowV1[]>();
@@ -381,6 +384,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   const changedWhileSeeding = new Set<string>();
   let loading: Promise<string | undefined> | undefined;
   let state: 'unloaded' | 'loading' | 'ready' | 'unavailable' = 'unloaded';
+  let disposed = false;
   let featuresVerified = false;
   let fullRefreshPending = false;
   let pendingRefreshSelection: { automationIds: Set<string>; workflowDefinitionIds: Set<string> } | undefined;
@@ -555,10 +559,14 @@ export function createActionAutomationPortV1(options: Readonly<{
       return readActionErrorCodeV1(error) ?? 'automation_index_unavailable';
     } finally { changedWhileSeeding.clear(); }
   };
-  const load = () => loading ??= readRows(async () => {
-    unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
-    return await options.seed();
-  }, undefined, true);
+  const load = () => {
+    if (disposed) return Promise.resolve('action_account_scope_changed');
+    return loading ??= readRows(async () => {
+      if (disposed) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+      unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
+      return await options.seed();
+    }, undefined, true);
+  };
   const resetIndex = () => {
     unsubscribe?.();
     unsubscribe = undefined;
@@ -584,6 +592,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   const ensureLoaded = async (signal?: AbortSignal,
     progress?: ActionExecutorContext['operationProgress']): Promise<IndexAvailability> => {
     signal?.throwIfAborted();
+    if (disposed) return { status: 'unavailable', reason: 'action_account_scope_changed' };
     let checking = false;
     const showChecking = progress && (() => {
       if (checking) return;
@@ -593,6 +602,7 @@ export function createActionAutomationPortV1(options: Readonly<{
     });
     try {
       if (indexEnabled && !featuresVerified && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
+      if (disposed) return { status: 'unavailable', reason: 'action_account_scope_changed' };
       // Retry on a new invocation. Callers already awaiting the failed read still receive its refusal.
       if (state === 'unavailable') resetIndex();
       if (state === 'ready') {
@@ -648,6 +658,9 @@ export function createActionAutomationPortV1(options: Readonly<{
     },
     hasAfterActions: (actionIds: readonly string[]) => hasActions(actionIds, 'afterTotal'),
     hasBeforeActions: (actionIds: readonly string[]) => hasActions(actionIds, 'beforeSelectableTotal'),
+    async warm(signal?: AbortSignal) {
+      await ensureLoaded(signal);
+    },
     async select(args) {
       const signal = args.signal ?? args.context.signal;
       const availability = await ensureLoaded(signal, args.context.operationProgress);
@@ -802,7 +815,13 @@ export function createActionAutomationPortV1(options: Readonly<{
       } else if (state === 'unavailable') loading = undefined;
     },
     invalidate,
-    dispose() { unsubscribe?.(); buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear(); },
+    dispose() {
+      disposed = true;
+      const stop = unsubscribe;
+      unsubscribe = undefined;
+      stop?.();
+      buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear();
+    },
   };
 }
 
