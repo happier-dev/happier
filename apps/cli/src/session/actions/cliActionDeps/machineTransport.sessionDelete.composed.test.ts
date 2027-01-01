@@ -1,4 +1,7 @@
 import axios from 'axios';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -13,7 +16,6 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readStoredCredentialsForServerId, sameStoredCredentials, writeStoredCredentialsForServerId } from '@/persistence';
-import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { AuthTokenProvenanceV2Schema } from '@happier-dev/protocol/auth/authToken';
 import type { StoredCredentials } from '@/persistence';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -39,6 +41,8 @@ it('refuses a broker foreign initiator identified only by runtime Account before
   const accountSettings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
     approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] } } });
   const f = await createInstalledFilesystemMachineFixture({ agentIsolation, credentials: installedCredentials, accountSettings,
+    connectMachine: async (machine, ownership, lifecycle) =>
+      new ApiMachineClient(installedCredentials.token, machine, ownership, { ...lifecycle, installedCredentials }),
     readAdditionalHttpResponse: async url => new URL(url).pathname.startsWith('/v1/artifacts/')
       ? { status: 404, data: { error: 'not_found' } } : undefined,
     createProjectFiniteRuntime: (...args) => {
@@ -46,13 +50,14 @@ it('refuses a broker foreign initiator identified only by runtime Account before
       finitePorts = args[0];
       return finite(...args);
     } });
-  await seedTestServerProfile({ id: f.serverId, homeId: f.homeServerIdentityId, serverUrl: f.serverHttpBaseUrl });
   await writeStoredCredentialsForServerId(f.serverId, installedCredentials);
   expect(sameStoredCredentials(installedCredentials, await readStoredCredentialsForServerId(f.serverId))).toBe(true);
   const previous = getActiveAccountSettingsSnapshot();
   onTestFinished(() => { if (previous) setActiveAccountSettingsSnapshot(previous); else resetActiveAccountSettingsSnapshotForTests(); });
-  await bootstrapAccountSettingsContext({ credentials: installedCredentials, mode: 'blocking', refresh: 'force', publication: 'active',
-    caller: 'broker_project_finite_fixture' });
+  const home = { serverId: f.serverId, serverApiUrl: f.serverHttpBaseUrl };
+  await runWithServerHttpBaseUrl(home, () => bootstrapAccountSettingsContext({
+    credentials: installedCredentials, mode: 'blocking', refresh: 'force', publication: 'active',
+  }));
   // Same Home publications and Account-row boundary as the installed finite
   // terminal composition; native admission and Project execution stay real.
   const publication = MachinePublishedRowV1Schema.parse({ id: f.machineId, kind: 'persistent', active: true,
@@ -72,6 +77,7 @@ it('refuses a broker foreign initiator identified only by runtime Account before
   const rows = [createPlainProjectAccountRefRow(accepted.workspaceRef)];
   const originalPost = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
     if (String(url).includes('/project-rows/')) return projectAccountRowsReadHttpResponse(rows, String(url), body);
     if (String(url).endsWith('/project-trust/read')) return { status: 200, data: { status: 'absent' } };
     if (String(url).endsWith(`${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`)) return { status: 200,
@@ -94,7 +100,10 @@ it('refuses a broker foreign initiator identified only by runtime Account before
   const context = { surface: 'rpc' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
     runtimeAccountId: 'requester' };
   const execute = (actionContext: typeof context & Partial<Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>) =>
-    deps.projectAction!({ actionId: 'projects.prepare', input, context: actionContext });
+    runWithServerHttpBaseUrl(home, () => deps.projectAction!({ actionId: 'projects.prepare', input, context: actionContext }));
+  await expect(execute({ ...context, runtimeAccountId: 'foreign-broker-initiator' }))
+    .rejects.toMatchObject({ rpcErrorCode: 'agent_isolation_unavailable', effectAttempted: false });
+  expect(finitePorts).toBeUndefined();
   const admitted = await execute({ ...context, machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester',
     machineId: f.machineId, installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
     verifyMachineAdmissionCurrent: async () => f.isHomeCurrent() });
@@ -103,8 +112,6 @@ it('refuses a broker foreign initiator identified only by runtime Account before
   if (!finitePorts || typeof admitted !== 'object' || !admitted || !('operation' in admitted)) throw new Error('Finite operation not admitted');
   const operation = ProjectCommandActionOutputV1Schema.parse(admitted).operation;
   expect(await finitePorts.operationRuntime.runner.waitForTerminal(operation.scope, operation.operationId)).toMatchObject({ state: 'succeeded' });
-  await expect(execute({ ...context, runtimeAccountId: 'foreign-broker-initiator' }))
-    .rejects.toMatchObject({ rpcErrorCode: 'agent_isolation_unavailable', effectAttempted: false });
 });
 
 it('refuses the legacy raw CLI Delete at the native owner for a guest own managed Session', async () => {
