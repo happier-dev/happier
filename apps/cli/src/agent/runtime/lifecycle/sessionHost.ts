@@ -131,6 +131,11 @@ export async function startSessionHost(params: Readonly<{
     onTerminate: async (event) => {
       closing = true;
       disconnectIdleReclaim();
+      // A starting Session binds Stop before it joins the process signal handler.
+      const ending = event.kind === 'signal' ? [...sessions.values()].map(({ scope, ended }) => {
+        if (scope) requestHostedSessionTermination(scope, event);
+        return ended;
+      }) : [];
       try {
         if (event.kind === 'account_access_revoked') {
           logger.infoFile('[session-host] Exiting after Account authentication refusal', { terminationKind: event.kind, statusCode: event.statusCode });
@@ -139,6 +144,7 @@ export async function startSessionHost(params: Readonly<{
       } finally {
         await retireEndpoint?.();
       }
+      await Promise.all(ending);
       if (event.kind === 'exit') await saveForHandover();
     },
   });

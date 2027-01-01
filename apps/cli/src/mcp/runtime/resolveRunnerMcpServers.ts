@@ -227,6 +227,8 @@ function createRunScopedMcpSessionView(
 }
 
 type RunnerMcpServersParams = Readonly<{
+  /** Stop the hosted startup while its daemon-owned plugin preparation is pending. */
+  startupSignal?: AbortSignal;
   session: HappyMcpSessionClient & Required<Pick<HappyMcpSessionClient, 'enqueueSessionEventCommitted'>>;
   credentials: StoredCredentials;
   /** Account-wide Action authority; explicit null keeps the runtime Session-scoped. */
@@ -952,7 +954,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   if (mcpSettings && mcpCatalog?.status === 'ready') {
     if (pluginPort) {
       daemonPluginPreparation = await pluginPort.prepare({ catalog: mcpCatalog.catalog, directory: params.directory,
-        signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined });
+        signal: run?.signal ?? params.startupSignal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined });
       pluginAttachments.push(daemonPluginPreparation);
       mcpPluginItems = daemonPluginPreparation.items;
     } else if (pluginRegistry?.projectMcpServerItems) {

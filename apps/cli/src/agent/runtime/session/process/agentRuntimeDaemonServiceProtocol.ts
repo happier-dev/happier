@@ -633,7 +633,8 @@ export type AgentRuntimeDaemonServiceRequestV1 = {
 
 /** What a Session asks before its input reaches the Agent: it waits while the daemon is being replaced. */
 export function isTurnPreparationOperation(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
-  return operation.kind === 'turn.admission.authorize'
+  return operation.kind === 'mcp.plugin.prepare'
+    || operation.kind === 'turn.admission.authorize'
     || operation.kind === 'execution_run.model_withdrawal.read_v1'
     || (operation.kind === 'turn_contributions.resolve'
       && operation.request.kind !== 'lifecycleHook'

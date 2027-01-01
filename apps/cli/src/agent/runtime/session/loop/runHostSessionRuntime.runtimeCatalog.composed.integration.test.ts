@@ -4,6 +4,15 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { startSessionHost } from '@/agent/runtime/lifecycle/sessionHost';
+import { endLocalSessionHostSession } from '@/session/transport/rpc/localSessionRpcChannel';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import type { TrackedSession } from '@/daemon/types';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '../process/agentRuntimeDaemonServiceAuthorityClient';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { execFile as execFileCallback } from 'node:child_process';
@@ -90,7 +99,7 @@ import type { RepositoryCheckpointPhaseRequest } from '@/scm/checkpoints/reposit
 import { createRunnerPluginMcpPort } from '../process/runnerPluginMcp';
 import { createLifecycleQueueControls } from './lifecycle.testkit';
 import { createProjectSessionRuntimeFixture, type ProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
-import { AgentRuntimeDaemonServiceRequestV1Schema } from '../process/agentRuntimeDaemonServiceProtocol';
+import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema } from '../process/agentRuntimeDaemonServiceProtocol';
 import type { DaemonAgentRuntimeTurnContributionsBridge } from '../process/agentRuntimeDaemonTurnContributionsBridge';
 
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -12105,6 +12114,178 @@ describe('runHostSessionRuntime', () => {
     if (waits) expect(settled).toEqual([]);
     else expect(settled).toContainEqual(expect.objectContaining({ localId: 'startup-original', kind: 'rejected_before_effect' }));
   });
+
+  it.each(['replacement', 'bulk Stop', 'Session Stop', 'host SIGTERM'] as const)(
+    'settles a hosted start waiting for daemon MCP preparation on %s', async scenario => {
+      const sessionId = 'session-1';
+      const harness = createHarness(sessionId, { managedMcpSelection: 'account-default' });
+      await admitHarnessAccountMcp(harness);
+      harness.config.localWorkflow = true;
+      const { happyHomeDir: root, daemonStateFile, publicReleaseRing } = configuration;
+      const { serverId, serverUrl } = harness.session.getServerBinding();
+      const snapshot = harness.opts.accountSettingsContext!;
+      delete harness.deps.resolveRunnerMcpServersFn;
+      delete harness.deps.cleanupBackendRunResourcesFn;
+      const open = vi.fn(harness.config.createSessionRuntime!);
+      setSessionRuntimeFactory(harness.config, open);
+
+      const retainedAgent = createAgentSessionRunnerFactoryBinding({
+        v: 1, pluginId: 'acme.plugin', pluginVersion: '1.2.3', agentId: 'acme-agent', localAgentId: 'acme-agent',
+        sourceCustody: { kind: 'managed', immutableGenerationId: `sha256:${'1'.repeat(64)}`, installSource: 'npm' },
+        locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+        normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js',
+      });
+      const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_500,
+        processCommandHash: 'f'.repeat(64), snapshotIdentity: 'snapshot:hosted-mcp-start' };
+      const place = { happyHomeDir: root, publicReleaseRing };
+      const path = await createAgentRuntimeDaemonServiceAuthorityPath(place);
+      const authority = { ...place, path, sessionId, runner, retainedAgent };
+      const lifetime = new AbortController();
+      const pluginMcp = createRunnerPluginMcpPort({ sessionId, signal: lifetime.signal,
+        dispatch: (operation, signal) => dispatchCurrentAgentRuntimeDaemonServiceRequest({
+          authority, createRequest: token => ({ v: 1, context: { token, sessionId }, operation }), signal,
+        }),
+      });
+      const daemonBridge: DaemonAgentRuntimeTurnContributionsBridge = {
+        pluginMcp: pluginMcp.port,
+        resolvePrompt: async () => ({ kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] }),
+        resolveAgentComposition: async () => ({ kind: 'composition', managedPluginIds: [], selectedTools: [],
+          selectedToolBindings: [], promptAssetBlocks: [], toolPromptContributions: [], additionalInstructions: [] }),
+        resolveComposerReference: async () => { throw new Error('Unexpected composer reference'); },
+        resolveComposerAttachment: async () => { throw new Error('Unexpected composer attachment'); },
+        afterComposerAttachmentMessageAccepted: async () => undefined,
+        transformAgentContext: async ({ payload }) => payload,
+        transformSessionInput: async ({ payload }) => payload,
+        transformAgentRequest: async ({ payload }) => payload,
+      };
+      harness.deps.sessionLoopLifecycleDeps = { daemonTurnContributionsBridge: daemonBridge };
+
+      const hostProcess = new EventEmitter();
+      const host = await startSessionHost({ process: hostProcess, exit: vi.fn(),
+        readTrustedCaller: () => captureProcessBirthWitness(process.pid),
+        runSessionCommand: async () => {
+          // Hosted Account settings live in the Session scope established before command execution.
+          setActiveAccountSettingsSnapshot(snapshot);
+          await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+        } });
+      const trackingKey = legacyPidSessionTrackingKey(runner.pid);
+      const preparationRefused = createDeferred<void>();
+      let preparationStatus: number | undefined;
+      let startRequested = false;
+      const beginStart = createDeferred<void>();
+      const requestStart = () => {
+        startRequested = true;
+        beginStart.resolve();
+      };
+      const preparedBy: string[] = [];
+      const requestedEnd = vi.fn();
+      let commandEnd: Awaited<ReturnType<typeof host.addSession>> | undefined;
+      const start = beginStart.promise.then(() => host.addSession({ trackingKey, argv: [], cwd: root,
+        env: { HAPPIER_HOME_DIR: root, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverUrl } }))
+        .then(end => { commandEnd = end; return end; });
+      const controlToken = 'hosted-start-stop';
+      const startDaemon = async (name: 'incumbent' | 'successor', capability: string) => {
+        const children: TrackedSession[] = [];
+        const admissionDrain = createDaemonAdmissionDrain();
+        const app = createDaemonControlApp({ machineId: 'machine-1', admissionDrain, controlToken,
+          getChildren: () => commandEnd ? [] : children,
+          prepareStopSession: async () => { requestStart(); await preparationRefused.promise; },
+          stopSession: async (id, _intent, _signal, options) => {
+            expect(id).toBe(sessionId);
+            const end = await endLocalSessionHostSession({ hostPid: process.pid, trackingKey, ...options });
+            if (end.status !== 'termination_requested') {
+              return { status: 'incomplete', reason: 'runner_signal_incomplete' };
+            }
+            requestedEnd(end.status);
+            const result = await start;
+            return result.exitCode === 0 ? { status: 'stopped' } : { status: 'incomplete', reason: 'explicit_stop_failed' };
+          },
+          spawnSession: async () => { throw new Error('Unexpected spawn'); },
+          onHappySessionWebhook() {}, requestShutdown() {},
+          agentRuntimeDaemonServices: { dispatch: async ({ operation }) => {
+            switch (operation.kind) {
+              case 'mcp.plugin.prepare':
+                preparedBy.push(name);
+                return { ok: true, result: { kind: 'mcp.plugin.prepared', items: [] } };
+              case 'mcp.plugin.discover':
+                return { ok: true, result: { kind: 'mcp.plugin.discovered', detectedServers: [] } };
+              case 'mcp.plugin.materialize':
+                return { ok: true, result: { kind: 'mcp.plugin.materialized', servers: operation.servers } };
+              case 'mcp.plugin.close':
+                return { ok: true, result: { kind: 'mcp.plugin.closed' } };
+              default:
+                throw new Error(`Unexpected startup daemon operation: ${operation.kind}`);
+            }
+          } },
+        });
+        onTestFinished(() => app.close());
+        app.addHook('onResponse', async (request, reply) => {
+          if (name === 'incumbent' && request.url === AGENT_RUNTIME_DAEMON_SERVICES_PATH
+            && AgentRuntimeDaemonServiceRequestV1Schema.parse(request.body).operation.kind === 'mcp.plugin.prepare') {
+            preparationStatus = reply.statusCode;
+            preparationRefused.resolve();
+          }
+        });
+        const address = await app.listen({ host: '127.0.0.1', port: 0 });
+        const httpPort = Number(new URL(address).port);
+        const published = await publishAgentRuntimeDaemonServiceAuthority({
+          ...authority, httpPort, capability, readPluginHardRevocationRevision: async () => 0,
+        });
+        children.push({ trackingKey, startedBy: 'daemon', pid: runner.pid, sessionRunnerPid: runner.pid, happySessionId: sessionId,
+          processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash,
+          agentRuntimeDaemonServiceAuthorityFilePath: path, agentRuntimeDaemonServiceCapabilityHash: published.capabilityDigest,
+          runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+          runnerAgentInvocationContext: { cwd: root, environment: {}, providerBindingActive: false } });
+        writeJsonAtomicSync(daemonStateFile, { pid: process.pid, httpPort, startedAt: Date.now(), startedWithCliVersion: 'fixture' });
+        return { app, admissionDrain };
+      };
+
+      try {
+        const incumbent = await startDaemon('incumbent', 'A'.repeat(43));
+        const headers = { 'x-happier-daemon-token': controlToken };
+        const bulk = scenario === 'bulk Stop';
+        const stopReply = vi.fn();
+        const stop = (url: string, payload: Record<string, unknown>) => {
+          void incumbent.app.inject({ method: 'POST', url, headers, payload }).then(response => stopReply(response.json()), stopReply);
+        };
+        if (bulk) {
+          stop('/stop', { stopSessions: true });
+        } else {
+          incumbent.admissionDrain.beginShutdown();
+          requestStart();
+        }
+        await vi.waitFor(() => expect(preparationStatus ?? commandEnd).toBe(503), { timeout: 5_000 });
+
+        if (scenario === 'replacement') {
+          await incumbent.app.close();
+          await startDaemon('successor', 'B'.repeat(43));
+          await vi.waitFor(() => expect(commandEnd).toMatchObject({ exitCode: 0 }), { timeout: 5_000 });
+          expect(preparedBy).toEqual(['successor']);
+          expect(open).toHaveBeenCalledOnce();
+        } else {
+          if (scenario === 'Session Stop') stop('/stop-session', { sessionId });
+          if (scenario === 'host SIGTERM') hostProcess.emit('SIGTERM');
+          else await vi.waitFor(() => expect(requestedEnd).toHaveBeenCalledExactlyOnceWith('termination_requested'), { timeout: 5_000 });
+          await vi.waitFor(() => {
+            expect(commandEnd).toMatchObject({ exitCode: 0 });
+            if (bulk) expect(stopReply).toHaveBeenCalledExactlyOnceWith({ status: 'stopping',
+              sessionResults: [{ sessionId, result: { status: 'stopped' } }] });
+            if (scenario === 'Session Stop') expect(stopReply).toHaveBeenCalledExactlyOnceWith({ status: 'stopped' });
+          }, { timeout: 5_000 });
+          expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
+          expect(preparedBy).toEqual([]);
+          expect(open).not.toHaveBeenCalled();
+        }
+      } finally {
+        // Release a RED wait without publishing a successor or changing the observed outcome.
+        lifetime.abort();
+        hostProcess.emit('SIGTERM');
+        if (startRequested) await start;
+        preparationRefused.resolve();
+        await host.whenEnded;
+      }
+    },
+  );
 
   it.each(['offline', 'pending_ack', 'deferred_ack', 'legacy_contract_discovery'] as const)('ends only the selected watched Session while its startup publisher is %s', async phase => {
     const [{ EventEmitter }, { startSessionHost }, { endLocalSessionHostSession, watchLocalSessionHostSession },

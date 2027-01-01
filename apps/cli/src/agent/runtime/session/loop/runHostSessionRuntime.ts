@@ -3847,6 +3847,7 @@ async function runHostedSessionRuntime(
     const result = receivesUserMcpServers || agentToolsDelivery !== 'unsupported'
     ? await runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () => resolveRunnerMcpServersFn({
       session: runnerMcpSession,
+      startupSignal: startupStop.signal,
       readPendingBirthProjectPlacement,
       credentials: runtimeAuthority.sessionCredentials,
       accountCredentials: admittedManagedMcp ? null : runtimeAuthority.accountCredentials,
