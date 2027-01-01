@@ -1506,7 +1506,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "トークンを取り消す",
       withdrawBody: "このトークンによる新しい確認は受け付けられなくなります。",
       invalidPackage: "この登録パッケージはプロジェクトとアカウントに一致しません。",
-      nativeOnly: "スマートフォンまたはパソコンの Happier アプリで、この Vercel プロジェクトをリンクしてください。このブラウザーでは Vercel の非公開登録に署名できません。",
+      nativeOnly: "この操作はスマートフォンまたはパソコンの Happier アプリでのみ行えます。ブラウザーではできません。",
       signerUnavailable: "この端末では署名できません。アカウント、プロジェクトのソース、パッケージを運用担当者に確認してください。",
       alreadyLinked: "この Vercel プロジェクトはすでにリンクされています。",
       uncertain: "結果を確認できませんでした。新しい確認を開始せずに同じ結果を照会できます。",

@@ -187,7 +187,7 @@ export const deploymentPlatformLinkTranslations = {
       withdraw: "Withdraw token",
       withdrawBody: "The private service will stop accepting new checks with this token.",
       invalidPackage: "This enrollment package does not match this project and account.",
-      nativeOnly: "Link this Vercel project from the Happier app on your phone or computer. This browser can’t sign for the private Vercel enrollment.",
+      nativeOnly: "This works only in the Happier app on your phone or computer, not in a browser.",
       savedSecretConsent: "Saving adds this token to Saved Secrets. Only the private service can use it for deployments.",
       branchDiffers: ({ branch, checkedBranch }) => `Vercel deploys ${checkedBranch}, but this Environment uses ${branch}. Choose the same branch in both, then check again.`,
       grantPinUnavailable: "This app is missing the private service’s key for this Home.",

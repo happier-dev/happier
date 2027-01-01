@@ -1512,7 +1512,7 @@ const deploymentPlatformLinkTranslations = {
       withdraw: "Token zurückziehen",
       withdrawBody: "Der private Dienst nimmt mit diesem Token keine neuen Prüfungen mehr an.",
       invalidPackage: "Dieses Paket passt nicht zu diesem Projekt und Konto.",
-      nativeOnly: "Verknüpfe dieses Vercel-Projekt in der Happier-App auf deinem Smartphone oder Computer. Dieser Browser kann die private Vercel-Registrierung nicht signieren.",
+      nativeOnly: "Das geht nur in der Happier-App auf dem Smartphone oder Computer, nicht im Browser.",
       signerUnavailable: "Dieses Gerät kann nicht für diese Registrierung signieren. Prüfe Konto, Projektquelle und Paket mit dem Betreiber.",
       alreadyLinked: "Dieses Vercel-Projekt ist bereits verknüpft.",
       uncertain: "Das Ergebnis konnte nicht bestätigt werden. Du kannst es erneut abrufen, ohne eine neue Prüfung zu starten.",
