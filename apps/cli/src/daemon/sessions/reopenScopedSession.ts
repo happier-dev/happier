@@ -45,7 +45,7 @@ type ScopedReopenHost = ScopedSessionHost & Readonly<{
   /** Settles once this Machine's endpoint is acknowledged; a start refused before that is tried once more. */
   retryAfterEndpointPublication?: Promise<boolean>;
   /** Tells the Home, as this Machine itself, that it can't start this Session any more. */
-  refuseStart?: (sessionId: string) => Promise<void>;
+  refuseStart?: (sessionId: string, request?: ScopedReopenRequest) => Promise<void>;
 }>;
 
 /** What the Home asked for: it checked the person's access when it accepted their request. */
@@ -81,7 +81,7 @@ export async function reopenScopedSessionAtHomeRequest(host: ScopedReopenHost, i
     if (!waitedForHandoff && !waitedForSend) return { ...request, activation: true };
     const waiting = await readWaitingRequest(host, stopped, detailProof);
     return waiting?.requestId === request.requestId && waiting.requestedAt === request.requestedAt ? waiting : null;
-  });
+  }, { hintedRequest: request });
   return true;
 }
 
@@ -104,7 +104,7 @@ export async function reopenEndedScopedSession(host: ScopedReopenHost, sessionId
   const stopped = (await listStoppedScopedSessions()).find(session => session.sessionId === sessionId);
   if (stopped?.scopedSessionRequester.attribution.machineId !== host.machineId) return;
   await reopenOnce(host, stopped, (detailProof, authority) => readWaitingRequest(host, stopped, detailProof,
-    { authority, scope: { kind: 'ended', startedFor } }), true);
+    { authority, scope: { kind: 'ended', startedFor } }), { logEmptyExit: true });
 }
 
 /** This Machine starts the Session no more, or not for `onlyRequest`: a message that still waits for its start says so, and can be sent again. */
@@ -224,7 +224,7 @@ async function readUntakenMessage(host: ScopedSessionHost, authority: ScopedSess
 
 async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
   readRequest: (detailProof: DetailProof, authority: ScopedSessionAuthority, waitedForHandoff: boolean) => Promise<ReopenInput | null>,
-  logEmptyExit = false): Promise<void> {
+  options?: Readonly<{ logEmptyExit?: true; hintedRequest?: ScopedReopenRequest }>): Promise<void> {
   const { sessionId } = stopped;
   for (let running = reopening.get(sessionId); running; running = reopening.get(sessionId)) {
     if (await running) return;
@@ -233,11 +233,13 @@ async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
     .catch(async (error: unknown) => {
       // The signed start is no longer valid, so it can't carry the refusal either. Only the person's App can bring a sign-in again.
       const refused = error instanceof SignedHomeAuthorizationHttpError
-        && (error.authorizationRefusal === 'principal' || error.authorizationRefusal === 'authorization_token');
+        && (error.authorizationRefusal === 'principal'
+          || error.authorizationRefusal === 'authorization_token'
+          || error.response.status === 401 && error.authorizationRefusal === undefined);
       logger.warn(`[DAEMON RUN] Scoped Session could not be reopened; its message ${refused ? 'is refused' : 'keeps waiting'}`, {
         sessionId, error: error instanceof Error ? error.message : String(error),
       });
-      if (refused) await host.refuseStart?.(sessionId);
+      if (refused) await host.refuseStart?.(sessionId, options?.hintedRequest);
       return true;
     })
     .catch(error => {
@@ -248,7 +250,7 @@ async function reopenOnce(host: ScopedReopenHost, stopped: StoppedScopedSession,
     })
     .finally(() => reopening.delete(sessionId));
   reopening.set(sessionId, work);
-  if (!await work && logEmptyExit) {
+  if (!await work && options?.logEmptyExit) {
     logger.debug(`[DAEMON RUN] Scoped Session ${sessionId} has no eligible input for a reopen after exit`);
   }
 }

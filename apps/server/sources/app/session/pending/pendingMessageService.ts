@@ -5484,12 +5484,12 @@ export async function markPendingActivationFailed(params: Readonly<{
                     const { encryptionMode } = await tx.session.findUniqueOrThrow({
                         where: { id: params.sessionId }, select: { encryptionMode: true },
                     });
-                    // An encrypted renewal can bring a new sign-in. A new Full send can also be starting it.
-                    // A Plain input waiting across this restoration can only use what the computer kept.
-                    retainQueueForManualStart = encryptionMode === 'plain' && await wasFullAccessRestoredForWaitingStartInTx(tx, {
+                    const accessRestored = await wasFullAccessRestoredForWaitingStartInTx(tx, {
                         machineId, installationId, accountId: start.accountId, requestedAt: start.requestedAt,
                     });
-                    if (!retainQueueForManualStart) return { ok: false, error: "session-not-found" } as const;
+                    // Preserve the queue for the person's next start after access returns.
+                    if (encryptionMode === 'e2ee' && accessRestored) return { ok: false, error: "session-not-found" } as const;
+                    retainQueueForManualStart = accessRestored;
                 }
             } else {
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });

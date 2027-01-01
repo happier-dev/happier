@@ -1,6 +1,6 @@
 
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
@@ -1424,6 +1424,71 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
 }
 
 describe('Guest sign-in and secret restoration', () => {
+  it.runIf(process.platform === 'linux').each([
+    { mode: 'plain', end: 'Stop' }, { mode: 'plain', end: 'process exit' },
+    { mode: 'e2ee', end: 'Stop' }, { mode: 'e2ee', end: 'process exit' },
+  ] as const)('gives a waiting $mode guest message its start refusal after $end without a kept sign-in', async ({ mode, end }) => {
+    const shared = await shareComputer('echo-user-text', undefined, { mode });
+    const { fixture, guest, agent, machine } = shared;
+    const { baseUrl } = fixture.server;
+    const sessionId = await guest.withPersonActionClient(async (execute, compose) => {
+      const { act, start } = guestCalls(execute, shared);
+      const sessionId = await start({ permissionMode: 'default' });
+      const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      const firstText = `first-${randomUUID()}`;
+      expect(await compose(sessionId, firstText)).toMatchObject({ type: 'success' });
+      const firstAnswer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath,
+        text => text.includes(firstText)));
+      const seesAnswer = async (answer: string) => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer);
+      await waitFor(() => seesAnswer(firstAnswer), { timeoutMs: 65_000, context: 'the first answer reaches the guest' });
+
+      if (end === 'Stop') {
+        await act('session.stop', { sessionId });
+      } else {
+        const runner = await readRunner(machine.homeDir, sessionId);
+        if (!runner) throw new Error('The guest Session has no process to end');
+        process.kill(runner.pid, 'SIGKILL');
+      }
+      await waitFor(async () => !(await readSession()).active && !(await readRunner(machine.homeDir, sessionId)),
+        { timeoutMs: 90_000, context: 'the Session and its process have ended' });
+
+      return sessionId;
+    });
+
+    // Lose the computer's kept start and sign-in for this fixture Session. Its Home, share and App sign-in stay in place.
+    const custody = join(machine.homeDir, 'requester-session-credentials');
+    const readSignIns = async () => (await readdir(custody, { recursive: true }))
+      .filter(path => path.endsWith(`/session-${encodeURIComponent(sessionId)}.json`));
+    const signIns = await readSignIns();
+    expect(signIns).toHaveLength(1);
+    await unlink(join(custody, signIns[0]!));
+    const runtimeDir = join(machine.homeDir, 'tmp');
+    const stoppedFile = `${createHash('sha256').update(sessionId).digest('hex')}.json`;
+    for (const path of await readdir(runtimeDir, { recursive: true })) {
+      if (path.startsWith('daemon-scoped-sessions') && path.endsWith(`/${stoppedFile}`)) await unlink(join(runtimeDir, path));
+    }
+
+    await guest.withPersonActionClient(async (_execute, compose, openSession) => {
+      const page = await openSession(sessionId);
+      try {
+        expect(await compose(sessionId, `after-end-${randomUUID()}`)).toMatchObject({ type: 'success' });
+        const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+        await waitFor(async () => (await readSession()).pendingActivationAuthorization?.status === 'failed',
+          { timeoutMs: 65_000, context: 'the computer’s refusal reaches the waiting message at Home' });
+        const session = await readSession();
+        expect(session).toMatchObject({ active: false, pendingActivationFailureDetails: { reason: 'identity-unavailable' } });
+        const queue = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId });
+        expect(queue.data.pending).toEqual([expect.objectContaining({
+          localId: session.pendingActivationAuthorization?.requestId,
+          status: 'queued',
+          deliveryStatus: expect.objectContaining({ status: 'blocked', reason: 'session_input_target_unavailable' }),
+        })]);
+        expect(await readSignIns()).toEqual([]);
+      } finally {
+        page.close();
+      }
+    });
+  }, 900_000);
   it("returns a sealed answer to an encrypted guest's Agent on somebody else's computer",
     () => exerciseGuestSecretQuestion('e2ee', false), 900_000);
   it.each(['plain', 'e2ee'] as const)("delivers a %s guest's waiting messages and secret question when Full returns",

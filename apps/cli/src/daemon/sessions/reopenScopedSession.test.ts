@@ -578,13 +578,14 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   it.each([
-    ['ends the wait when its signed start is no longer valid', false, 'principal', true],
-    ['ends the wait when the Home no longer accepts the signature of its start', false, 'authorization_token', true],
-    ['ends the wait when the Home refuses a signed start that seals the requester sign-in', true, 'principal', true],
-    ['keeps waiting when the Home refuses for another reason', false, 'machine_admission', false],
-  ] as const)('%s', async (_name, sealsSignIn, authorizationRefusal, refuses) => {
+    ['ends the wait when its signed start is no longer valid', false, 403, 'credential_scope_denied', 'principal', true],
+    ['ends the wait when the Home no longer accepts the signature of its start', false, 403, 'credential_scope_denied', 'authorization_token', true],
+    ['ends the wait when the Home refuses a signed start that seals the requester sign-in', true, 403, 'credential_scope_denied', 'principal', true],
+    ['ends the wait when the Home no longer accepts the kept signed start', true, 401, 'invalid_token', undefined, true],
+    ['keeps waiting when the Home refuses for another reason', false, 403, 'credential_scope_denied', 'machine_admission', false],
+  ] as const)('%s', async (_name, sealsSignIn, status, error, authorizationRefusal, refuses) => {
     const { installationId } = await stopGuestSession({ sealsSignIn });
-    answer = () => ({ status: 403, body: { v: 1, error: 'credential_scope_denied', authorizationRefusal } });
+    answer = () => ({ status, body: { v: 1, error, ...(authorizationRefusal ? { authorizationRefusal } : {}) } });
     const { reconnect, hint } = await machine({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'credential_scope_denied' });
     await reconnect();
     expect(started).toEqual([]);

@@ -76,7 +76,7 @@ import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs
 import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
-import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
+import { reportGuestStartRefusal, type GuestStart, type GuestStartRefusalCause } from '../sessions/refuseGuestStart';
 import { openScopedDiscussionReceiver, readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
@@ -2324,18 +2324,19 @@ export async function bootstrapMachineSyncRuntime(
         deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
         settleMessageSends: params.sessionLaunchActivity?.settleMessageSends,
         retryAfterEndpointPublication, awaitSourceHandoff, signal: followLifetime.signal,
-        refuseStart: async (sessionId: string) => {
-          const start = await readWaitingGuestStart(sessionId);
-          if (start) await connectedApiMachine.refuseGuestStart(start);
+        refuseStart: async (sessionId: string, request?: ScopedReopenRequest) => {
+          const start = request ? { sessionId, ...request } : await readWaitingGuestStart(sessionId);
+          if (start) await refuseGuestStart(start, 'signed-start-refused');
         } });
       const readWaitingGuestStart = async (sessionId: string) =>
         (await connectedApiMachine.listWaitingGuestStarts()).find(start => start.sessionId === sessionId);
-      const refuseGuestStart = (start: GuestStart) => refuseGuestStartIfNothingIsKept({
+      const refuseGuestStart = (start: GuestStart, cause: GuestStartRefusalCause = 'nothing-kept') => reportGuestStartRefusal({
         readCredentialBindings: params.readRequesterSessionCredentialBindings,
         listHandOvers: sessionId => connectedApiMachine.listPendingRequesterSessionBootstraps(sessionId),
         settleMessageSends: params.sessionLaunchActivity?.settleMessageSends,
         settleExistingSessionLaunch: params.sessionLaunchActivity?.settleExistingSessionLaunch,
-        refuse: input => connectedApiMachine.refuseGuestStart(input) }, start);
+        isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+        refuse: input => connectedApiMachine.refuseGuestStart(input) }, start, cause);
       const refuseWaitingGuestStarts = async (): Promise<void> => {
         for (const start of await connectedApiMachine.listWaitingGuestStarts()) await refuseGuestStart(start);
       };
