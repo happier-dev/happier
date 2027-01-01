@@ -27543,6 +27543,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             outputOnRunPage: "此步骤返回的内容在运行页面上。",
             needsNewStart: "需要重新开始",
             needsNewStartBody: "正在进行的运行无法接受此更改。请撤销，或开始新的运行。",
+            answeredWithout: "回答有效，但随附的更改没有生效。",
+            changedMeanwhile: "与此同时，此运行已在别处更改。请重新进行你的更改。",
             accepted: "更改已生效，适用于所有尚未开始的内容。",
             computerAway: "无法连接到此运行所在的电脑，因此更改尚未生效。更改会保留在这里。",
             notAccepted: "Happier 无法使用此更改。请检查该步骤后重试。",

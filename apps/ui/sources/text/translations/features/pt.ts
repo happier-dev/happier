@@ -27652,6 +27652,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             outputOnRunPage: "O que esta etapa retorna está na página da execução.",
             needsNewStart: "Precisa de um novo início",
             needsNewStartBody: "Uma execução em curso não pode receber esta alteração. Desfaz ou inicia uma nova execução.",
+            answeredWithout: "A resposta conta, mas a alteração que veio com ela não.",
+            changedMeanwhile: "Entretanto, esta execução foi alterada noutro lugar. Faz a tua alteração de novo.",
             accepted: "A tua alteração já conta para tudo o que ainda não começou.",
             computerAway: "Não é possível chegar ao computador desta execução, por isso as alterações ainda não estão em uso. Ficam guardadas aqui.",
             notAccepted: "O Happier não conseguiu usar esta alteração. Verifica a etapa e tenta de novo.",

@@ -5,11 +5,13 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
+import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
+import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -21,13 +23,15 @@ import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import type { ExperimentAgreementChange } from './ExperimentTargetButton';
+import { applyExperimentEdits, dropHeldExperimentEdits, readExperimentAsked, useHeldExperimentEdits, type ExperimentEdit } from './experimentHeldChanges';
 import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
 import { capitalizeExperimentWords, describeExperimentAgent, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import { readExperimentMeasurement, readExperimentRunMovedFrom } from './experimentStartInputs';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
-import { listExperimentOpenTries, readExperimentNextOrder, withNextExperimentTarget } from './experimentView';
+import { isExperimentTryBroken, listExperimentOpenTries, readExperimentNextOrder, readExperimentNotHeld, withNextExperimentTarget } from './experimentView';
 import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentGoBack, withServedVersion } from './useExperimentGoBack';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
@@ -89,12 +93,18 @@ export function ExperimentRunPage(props: Readonly<{
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
     const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
-    const triesUntilMs = experiment?.triesBeganAtMs === undefined || typeof inputs.maxElapsedMs !== 'number' ? null : experiment.triesBeganAtMs + inputs.maxElapsedMs;
+    const updating = useExperimentUpdates({ runId: run.id, revision: run.revision, definition, experiment, accountLifetime,
+        goesOn: read !== null && read.end === null && !read.visitors && !read.compared && !read.triesOver });
+    // How many and how long stand as they are now; the round after this one begins with what this one was started with.
+    const limits = maxTries === null ? undefined : updating?.limits;
+    const mostTries = limits?.maxIterations ?? maxTries;
+    const maxElapsedMs = limits?.maxElapsedMs ?? (typeof inputs.maxElapsedMs === 'number' ? inputs.maxElapsedMs : undefined);
+    const triesBeganAtMs = experiment?.triesBeganAtMs;
+    const triesUntilMs = triesBeganAtMs === undefined || maxElapsedMs === undefined ? null : triesBeganAtMs + maxElapsedMs;
     const readTriesOver = React.useCallback((nowMs: number) => triesUntilMs !== null && triesUntilMs > nowMs ? triesUntilMs : null, [triesUntilMs]);
     const lastTry = useSessionListRuntimeDeadlineNowMs(readTriesOver, triesUntilMs !== null && run.state === 'running') >= (triesUntilMs ?? Infinity);
-    const settled = reasoned === null ? null : { ...reasoned, ...(hold === undefined ? {} : { hold }), ...(lastTry ? { lastTry } : {}) };
+    const settled = reasoned === null ? null : { ...reasoned, maxTries: mostTries, ...(hold === undefined ? {} : { hold }), ...(lastTry ? { lastTry } : {}) };
     const nextOrder = settled === null || settled.visitors ? null : readExperimentNextOrder(settled);
-    const updating = useExperimentUpdates({ runId: run.id, revision: run.revision, definition, experiment, goesOn: nextOrder !== null, accountLifetime });
     const goodEnough = updating && readExperimentGoodEnough(updating.updates);
     const view = settled === null || !goodEnough ? settled : withNextExperimentTarget(settled, Number(goodEnough.target));
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
@@ -118,33 +128,58 @@ export function ExperimentRunPage(props: Readonly<{
     }, []);
     const agentName = describeExperimentAgent(useSessionSelector(sessionId ?? '', accountLifetime.scope.serverId, (session) => resolveAgentIdFromSessionMetadata(session?.metadata ?? null)));
     const [told, setTold] = React.useState<string | null>(null);
+    const agreed = { updates: updating?.updates ?? {}, limits };
+    /** The Run went on with the answer alone. What was asked for with it is kept, to be asked for again. */
+    const asked = React.useMemo(() => readExperimentAsked(experiment), [experiment]);
+    const [askedAgain, setAskedAgain] = React.useState<string | null>(null);
+    const refusal = asked?.next && asked.refused && asked.key !== askedAgain && read?.end === null ? asked : null;
+    const refusedEdits = useHeldExperimentEdits(refusal?.key ?? null);
+    const refused = refusal && applyExperimentEdits({ updates: {}, limits: agreed.limits }, refusedEdits);
+    const change = async (id: string, edit: ExperimentEdit) => {
+        const result = await updating!.change(id, edit);
+        if (result.kind === 'accepted' && refusal) {
+            setAskedAgain(refusal.key);
+            dropHeldExperimentEdits(refusal.key);
+        }
+        return result;
+    };
     const [again, setAgain] = React.useState<Readonly<{ id: string; message: string | null }> | null>(null);
-    const mayChange = updating !== null && updating.editor !== 'not_the_starter';
-    /** The words count from the next try on, and the Session keeps them as an ordinary message. */
+    const mayChange = updating !== null && nextOrder !== null && updating.editor !== 'not_the_starter';
+    // Without a Session only the next try can be told something, so the field stands while there is one.
+    const mayTell = sessionId !== undefined || (mayChange && updating.editor !== null);
+    const refusedWords = sessionId === undefined ? refused?.updates.said?.map(({ text }) => text).join('\n\n') : undefined;
+    React.useEffect(() => { if (refusedWords) field.current?.restore(refusedWords); }, [refusedWords]);
+    /** The words count from the next try on; where there is a Session, it keeps them as an ordinary message. */
     const say = async (id: string, text: string) => {
-        const said = await updating!.change(id, (updates) => updates.said?.some((item) => item.id === id) ? null : { ...updates, said: [...updates.said ?? [], { id, text }] });
+        const said = await change(id, ({ updates, ...now }) => updates.said?.some((item) => item.id === id) ? null : { ...now, updates: { ...updates, said: [...updates.said ?? [], { id, text }] } });
         return said.kind === 'refused' ? said.message : null;
     };
     const changeAgain = async (id: string, anew: boolean) => {
         const item = view?.tries.find((candidate) => candidate.id === id);
         if (!item || again?.message === null) return;
         setAgain({ id, message: null });
-        const result = await updating!.change(randomUUID(), (updates) => {
+        const result = await change(randomUUID(), ({ updates, ...now }) => {
             const rest = updates.dontTryAgain?.filter((entry) => entry.id !== id) ?? [];
-            return (rest.length === (updates.dontTryAgain?.length ?? 0)) === anew ? null : { ...updates, dontTryAgain: anew ? rest : [...rest, { id, tryName: item.name }] };
+            return (rest.length === (updates.dontTryAgain?.length ?? 0)) === anew ? null : { ...now, updates: { ...updates, dontTryAgain: anew ? rest : [...rest, { id, tryName: item.name }] } };
         });
         setAgain(result.kind === 'refused' ? { id, message: result.message } : null);
     };
     /** Of several versions side by side it isn’t said one by one: the number counts from the next try. */
     const endsAsBegun = view?.beside ? null : view?.current?.order ?? null;
-    const changeTarget = async (value: number) => {
-        const result = await updating!.change(randomUUID(), (updates) => {
-            const condition = readExperimentGoodEnough({ ...updating!.updates, ...updates });
-            return condition && { ...updates, goodEnough: withExperimentTarget(condition, value) };
+    const changeAgreement = async ({ target: value, tries: most, endsAtMs }: ExperimentAgreementChange) => {
+        const result = await change(randomUUID(), ({ updates, limits: now }) => {
+            const condition = value === undefined ? null : readExperimentGoodEnough({ ...agreed.updates, ...updates });
+            return {
+                updates: condition === null ? updates : { ...updates, goodEnough: withExperimentTarget(condition, value!) },
+                limits: now && { ...now, ...(most === undefined ? {} : { maxIterations: most }), ...(endsAtMs === undefined || triesBeganAtMs === undefined ? {} : { maxElapsedMs: endsAtMs - triesBeganAtMs }) },
+            };
         });
         if (result.kind !== 'accepted') return result.kind === 'refused' ? result.message : t('experiments.changes.notTaken');
+        // How many and how long are seen where they stand. A new target is said with the try it counts from.
+        const from = value === undefined ? null : readExperimentNextOrder({ ...settled!, maxTries: most ?? settled!.maxTries, lastTry: endsAtMs === undefined && lastTry });
+        if (value === undefined || from === null) return null;
         const target = capitalizeExperimentWords(`${t(`experiments.comparators.${goodEnough!.comparator}`)} ${view!.measure.formatSpelled(value)}`);
-        setTold([t('experiments.changes.targetFrom', { target, count: nextOrder! }), endsAsBegun === null ? null : t('experiments.changes.endsAsBegun', { count: endsAsBegun })].filter(Boolean).join(' '));
+        setTold([t('experiments.changes.targetFrom', { target, count: from }), endsAsBegun === null ? null : t('experiments.changes.endsAsBegun', { count: endsAsBegun })].filter(Boolean).join(' '));
         return null;
     };
     const [sending, setSending] = React.useState(false);
@@ -181,7 +216,13 @@ export function ExperimentRunPage(props: Readonly<{
         const next = id === null || view === null || experiment === null ? null : writeExperimentKeepInputs(experiment, view, id, inputs, t('experiments.before'));
         if (next) onMeasure?.(next);
     };
-    const keepAnyway = (id: string) => hand(view?.tries.find((candidate) => candidate.id === id)?.outcome === 'broke' ? 'keepAnyway' : 'keep', id);
+    const keepAnyway = (id: string) => {
+        const item = view?.tries.find((candidate) => candidate.id === id);
+        const fell = item && !isExperimentTryBroken(item) ? readExperimentNotHeld(item) : null;
+        if (!fell) return hand(item && isExperimentTryBroken(item) ? 'keepAnyway' : 'keep', id);
+        send(t('experiments.messages.keepNotHeld', { title, version: t('experiments.messageVersion', { name: item!.name, revision: item!.revision ?? null }),
+            first: view!.measure.format(fell.first), again: view!.measure.format(fell.again) }));
+    };
     const fellId = view?.tries.find((item) => item.outcome === 'not_confirmed')?.id ?? null;
 
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
@@ -197,26 +238,30 @@ export function ExperimentRunPage(props: Readonly<{
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
             visitorQuestion={visitorQuestion} goBack={goingBack.goBack} told={told} onToldClose={() => setTold(null)}
-            notAgain={updating === null ? undefined : {
+            notAgain={updating === null || nextOrder === null ? undefined : {
                 agentName, has: (id) => updating.updates.dontTryAgain?.some((item) => item.id === id) === true,
                 ...(mayChange ? { onChange: (id: string, anew: boolean) => { void changeAgain(id, anew); } } : {}),
                 busyId: again?.message === null ? again.id : null, problem: again === null || again.message === null ? null : { id: again.id, message: again.message },
             }}
-            target={updating?.editor === 'open' && goodEnough ? { comparator: goodEnough.comparator, value: goodEnough.target, running: endsAsBegun, onChange: changeTarget } : undefined}
+            target={updating?.editor === 'open' && (limits || (goodEnough && nextOrder !== null)) ? {
+                running: endsAsBegun, onChange: changeAgreement,
+                ...(goodEnough ? { enough: { comparator: goodEnough.comparator, value: goodEnough.target, typed: refused ? readExperimentGoodEnough({ ...agreed.updates, ...refused.updates })?.target : undefined } } : {}),
+                ...(limits ? { limits: { tries: limits.maxIterations, done: view.tries.length, begun: tries.length, endsAtMs: limits.maxElapsedMs === undefined ? null : triesUntilMs,
+                    typed: refused?.limits && { tries: refused.limits.maxIterations, endsAtMs: triesBeganAtMs === undefined || refused.limits.maxElapsedMs === undefined ? null : triesBeganAtMs + refused.limits.maxElapsedMs } } } : {}),
+            } : undefined}
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
-            {...(sessionId === undefined ? { messageField: startStatus } : {
-                messageField: <>{startStatus}<ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view}
-                    sessionOnly={updating?.editor === 'not_the_starter'} onSay={mayChange ? say : undefined}
-                    onSent={() => setTold(t(mayChange ? 'experiments.changes.reads' : 'experiments.changes.hasIt', { name: agentName }))} /></>,
+            messageField={startStatus || refusal || mayTell ? <>{startStatus}{refusal ? <FieldErrorText testID="experiment-change-refused">{describeWorkflowReviewUpdateRefusal(refusal.refused)!}</FieldErrorText> : null}{mayTell ? <ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view}
+                    sessionOnly={nextOrder !== null && updating?.editor === 'not_the_starter'} onSay={mayChange ? say : undefined}
+                    onSent={() => setTold(t(mayChange ? 'experiments.changes.reads' : 'experiments.changes.hasIt', { name: agentName }))} /> : null}</> : undefined}
+            {...(mayTell ? { onTryDifferently: begin('messageDifferently'), onDontTryAgain: begin('messageDontTry') } : {})}
+            {...(sessionId === undefined ? {} : {
                 // With visitors, keeping is their site’s: the question of the round offers it.
                 ...(view.visitors ? {} : { onKeepAnyway: keepAnyway }),
                 onSeeChange: (id: string) => {
                     const revision = view.tries.find((item) => item.id === id)?.revision;
                     if (revision) onOpenCommit(sessionId, revision, id);
                 },
-                onTryDifferently: begin('messageDifferently'),
-                onDontTryAgain: begin('messageDontTry'),
             })} />
     );
 }

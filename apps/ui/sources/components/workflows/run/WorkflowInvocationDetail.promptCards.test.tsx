@@ -204,6 +204,13 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         } });
         expect(screen.getTextContent()).toContain(message);
     });
+    it('says beside an answer that the change sent with it was refused, and why', async () => {
+        const screen = await renderDetail({ lifecycle: 'completed', progress: { ...progressWith({}), result: true, reason: { code: 'stale_revision', reviewUpdateRefused: true } } });
+        expect(screen.get('workflow-run-answer-change-refused').props.children).toBe('workflows.run.stepsEdit.answeredWithout workflows.run.stepsEdit.changedMeanwhile');
+        await screen.update(<WorkflowInvocationDetail progress={{ ...progressWith({}), result: true }} lifecycle="completed" recovery={recovery} workspaceSourceLabel={null} continuationText={undefined}
+            onChangeContinuationText={() => {}} replacementText={undefined} onChangeReplacementText={() => {}} testIDPrefix="workflow-run" />);
+        expect(screen.findByTestId('workflow-run-answer-change-refused')).toBeNull();
+    });
     it('shows the investigation catalog refusal on a failed Run without offering a launch', async () => {
         const screen = await renderDetail({ progress: null, lifecycle: 'failed',
             investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' } });

@@ -94,6 +94,7 @@ import {
     createWorkflowInvocationIndexFixture as createInvocationFixture,
     createWorkflowRunSummaryFixture as createRunFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createFallenExperimentRows } from '@/dev/testkit/fixtures/experimentRunFixture';
 import { buildWorkflowReviewedRunSeed, readWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowDefinitionDraftSeed, storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
@@ -2956,6 +2957,48 @@ describe('WorkflowRunScreen', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('sends exactly what each way on says after the best version didn’t hold when it was measured again', async () => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        const run = createWorkflowRunSummaryFixture({ state: 'succeeded', origin: { kind: 'direct', originSessionId: 'session-1' } });
+        const details = await createFallenExperimentRows(run.id);
+        const definition = { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, inputs: [
+            ...['mode', 'maxTries', 'maxElapsedMs', 'versions', 'keepVersion', 'conditions', 'goodEnough', 'measurement', 'confirmation', 'confirmationReset', 'repeats'].map((name) => ({ name, valueType: 'json' as const, required: false })),
+            { name: 'previousRoundContext', valueType: 'json' as const, required: false, default: null }] };
+        const inputs = { mode: 'keep_trying', maxTries: 2, maxElapsedMs: 7_200_000 };
+        const press = async (testID: string) => {
+            actionTransport.mockClear();
+            const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin, inputs } });
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId(testID)).not.toBeNull());
+                await screen.pressByTestIdAsync(testID);
+                await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+                return WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+            } finally {
+                await screen.unmount();
+            }
+        };
+        const held = (letter: string) => expect.objectContaining({ revision: letter.repeat(40) });
+        // Measured once more: today, the version it was built on, and the one that didn't hold, which is the one to keep.
+        expect((await press('experiment-measure-again')).inputs).toMatchObject({ mode: 'compare', keepVersion: 'c'.repeat(40), versions: [held('a'), held('b'), held('c')] });
+        // The version that is left, against today.
+        const kept = (await press('experiment-keep-remaining')).inputs as { versions: unknown[] };
+        expect(kept).toMatchObject({ mode: 'compare', keepVersion: 'b'.repeat(40), versions: [held('a'), held('b')] });
+        expect(kept.versions).toHaveLength(2);
+        routeState.try = 'trials:1';
+        routerSpy.setParams.mockImplementation((params) => { routeState.try = String(params.try); });
+        const shown = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details, acceptedContext: { ...ACCEPTED_CONTEXT, origin: run.origin, inputs } });
+        await vi.waitFor(() => expect(shown.findByTestId('experiment-see-change')).not.toBeNull());
+        await shown.pressByTestIdAsync('experiment-see-change');
+        expect(routerSpy.push.mock.lastCall?.[0]).toContain(`sha=${'c'.repeat(7)}`);
+        expect(runStartCalls()).toHaveLength(1);
+        await shown.unmount();
+        routerSpy.setParams.mockReset();
+        routeState.try = undefined;
+        // Another round, which goes on from the version that is left.
+        expect(await press('experiment-go-on')).toMatchObject({ inputs, source: { kind: 'inline', replay: { runId: run.id, intent: 'another_round' } } });
     });
 
     it('opens the exact try when another link addresses the same mounted Experiment', async () => {

@@ -27606,6 +27606,8 @@ const es = translated(workflowValueReferenceTranslations.es, {
             outputOnRunPage: "Lo que devuelve este paso está en la página de la ejecución.",
             needsNewStart: "Necesita un inicio nuevo",
             needsNewStartBody: "Una ejecución en marcha no puede recibir este cambio. Deshazlo o inicia una ejecución nueva.",
+            answeredWithout: "La respuesta cuenta, pero el cambio que la acompañaba no.",
+            changedMeanwhile: "Esta ejecución se cambió en otro lugar mientras tanto. Haz tu cambio de nuevo.",
             accepted: "Tu cambio ya está. Cuenta para todo lo que aún no ha empezado.",
             computerAway: "No se puede acceder al ordenador de esta ejecución, así que tus cambios aún no se usan. Se guardan aquí.",
             notAccepted: "Happier no pudo usar este cambio. Revisa el paso e inténtalo de nuevo.",

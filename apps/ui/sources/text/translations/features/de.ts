@@ -27175,6 +27175,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
             outputOnRunPage: "Was dieser Schritt liefert, steht auf der Seite des Laufs.",
             needsNewStart: "Braucht einen neuen Start",
             needsNewStartBody: "Ein laufender Lauf kann diese Änderung nicht übernehmen. Mach sie rückgängig oder starte einen neuen Lauf.",
+            answeredWithout: "Die Antwort zählt, die mitgeschickte Änderung aber nicht.",
+            changedMeanwhile: "Dieser Lauf wurde inzwischen anderswo geändert. Nimm deine Änderung noch einmal vor.",
             accepted: "Deine Änderung ist drin. Sie gilt für alles, was noch nicht begonnen hat.",
             computerAway: "Der Computer dieses Laufs ist nicht erreichbar, deine Änderungen gelten also noch nicht. Sie bleiben hier erhalten.",
             notAccepted: "Happier konnte diese Änderung nicht verwenden. Prüfe den Schritt und versuche es noch einmal.",

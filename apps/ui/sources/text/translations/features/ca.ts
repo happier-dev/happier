@@ -27684,6 +27684,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             outputOnRunPage: "El que retorna aquest pas és a la pàgina de l’execució.",
             needsNewStart: "Necessita un inici nou",
             needsNewStartBody: "Una execució en marxa no pot rebre aquest canvi. Desfés-lo o inicia una execució nova.",
+            answeredWithout: "La resposta compta, però el canvi que l’acompanyava no.",
+            changedMeanwhile: "Mentrestant, aquesta execució s’ha canviat en un altre lloc. Torna a fer el teu canvi.",
             accepted: "El canvi ja hi és. Compta per a tot el que encara no ha començat.",
             computerAway: "No es pot connectar amb l’ordinador d’aquesta execució i els canvis encara no s’apliquen. Es conserven aquí.",
             notAccepted: "Happier no ha pogut fer servir aquest canvi. Revisa el pas i torna-ho a provar.",

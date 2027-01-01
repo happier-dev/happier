@@ -27744,6 +27744,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             outputOnRunPage: "Ce que renvoie cette étape se trouve sur la page de l’exécution.",
             needsNewStart: "Demande un nouveau départ",
             needsNewStartBody: "Une exécution en cours ne peut pas recevoir cette modification. Annule-la ou lance une nouvelle exécution.",
+            answeredWithout: "La réponse compte, mais pas la modification qui l’accompagnait.",
+            changedMeanwhile: "Cette exécution a été modifiée ailleurs entre-temps. Refais ta modification.",
             accepted: "Ta modification est prise en compte pour tout ce qui n’a pas encore commencé.",
             computerAway: "L’ordinateur de cette exécution est injoignable, tes modifications ne sont donc pas encore utilisées. Elles restent ici.",
             notAccepted: "Happier n’a pas pu utiliser cette modification. Vérifie l’étape et réessaie.",

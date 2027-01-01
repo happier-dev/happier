@@ -157,6 +157,7 @@ export const experiments = {
   keepAnyway: "Keep it anyway",
   keepThis: "Keep this one",
   keepValue: ({ value }: Readonly<{ value: string }>) => `Keep ${value}`,
+  goOnFrom: ({ value }: Readonly<{ value: string }>) => `Go on from ${value}`,
   measureAgain: "Measure again",
   repair: "Have it repaired",
   tryDifferently: "Try this differently",
@@ -164,6 +165,9 @@ export const experiments = {
   /** What a person changes of a running experiment, from the next try on. */
   changes: {
     target: "Target",
+    targetAndLimits: "Target and limits",
+    limits: "Limits",
+    done: ({ count }: Count) => `${count} done`,
     fromNext: "Counts from the next try.",
     endsAsBegun: ({ count }: Readonly<{ count: number }>) => `Try ${count} ends as it began.`,
     targetFrom: ({ target, count }: Readonly<{ target: string; count: number }>) => `${target} counts from try ${count} on.`,
@@ -186,6 +190,7 @@ export const experiments = {
   messages: {
     keep: ({ title, version }: Version) => `Keep ${version} from the experiment “${title}”.`,
     keepAnyway: ({ title, version }: Version) => `Keep ${version} from the experiment “${title}”, although it broke something that must stay. Leave the best one as it is.`,
+    keepNotHeld: ({ title, version, first, again }: Version & Readonly<{ first: string; again: string }>) => `Keep ${version} from the experiment “${title}”, although it didn’t hold when it was measured again: ${first} while trying, ${again} afterwards. Leave the best one as it is.`,
     review: ({ title, version }: Version) => `Have ${version} from the experiment “${title}” reviewed.`,
   },
   messageVersion: ({ name, revision }: Readonly<{ name: string; revision: string | null }>) => revision ? `“${name}” (${revision})` : `“${name}”`,

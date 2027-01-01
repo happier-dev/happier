@@ -27564,6 +27564,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             outputOnRunPage: "此步驟傳回的內容在執行頁面上。",
             needsNewStart: "需要重新開始",
             needsNewStartBody: "進行中的執行無法接受這項變更。請復原，或開始新的執行。",
+            answeredWithout: "回答有效，但隨附的變更沒有生效。",
+            changedMeanwhile: "與此同時，這項執行已在別處變更。請重新進行你的變更。",
             accepted: "變更已生效，適用於所有尚未開始的內容。",
             computerAway: "無法連線到這次執行所在的電腦，因此變更尚未生效。變更會保留在這裡。",
             notAccepted: "Happier 無法使用這項變更。請檢查該步驟後再試一次。",

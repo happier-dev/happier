@@ -114,6 +114,12 @@ export function listExperimentEnds(chosenMs: number, nowMs: number): readonly nu
     return [...new Set([...EXPERIMENT_END_HOURS.map((hours) => readExperimentEndsAt(hours, nowMs)), chosenMs])].sort((left, right) => right - left);
 }
 
+/** The three of these times that stay a choice while it runs: the chosen one, with the next ones before and after it. */
+export function listExperimentEndsNear(chosenMs: number, nowMs: number): readonly number[] {
+    const ends = listExperimentEnds(chosenMs, nowMs);
+    return ends.slice(Math.max(0, Math.min(ends.indexOf(chosenMs) - 1, ends.length - 3))).slice(0, 3);
+}
+
 /** A window opened where nothing has been said or measured yet. */
 export const EMPTY_EXPERIMENT_START_DRAFT: ExperimentStartDraft = {
     answerFrom: 'measurement', objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',

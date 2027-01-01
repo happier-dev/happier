@@ -36,6 +36,7 @@ import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/s
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
 import { describeWorkflowInvocationAttempt, formatWorkflowFailureRemedyLabel, type WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import { describeWorkflowStepEnding } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -402,6 +403,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // did not finish" beside it would be two problems for one cause (FIN-DESIGN-REVIEW H3).
     const unreadable = props.contentUnavailable === true && failureCause === null && !choiceOffered;
     const locatorRepair = props.locatorRepair ?? null;
+    const answerChangeRefusal = describeWorkflowReviewUpdateRefusal(props.progress?.reason ?? null);
     const showRecoveryCard = locatorRepair === null && !unreadable && (choiceOffered || recovery.workspaceUnavailable || failureCause !== null
         || props.lifecycle === 'failed' || props.lifecycle === 'outcome_uncertain');
     const reportedMessage = failureCause?.kind === 'reported_failure' ? failureCause.headline : null;
@@ -564,7 +566,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 </Text>
             )}
             {/* An unavailable tool approval can accompany a completed step's answer. A record the cause already says in words stays out. */}
-            {showRecoveryCard || locatorRepair !== null || props.progress?.reason?.message === undefined
+            {/* The answer counts all the same, so this stands beside it. */}
+            {answerChangeRefusal === null ? null : <Text testID={`${testIDPrefix}-answer-change-refused`} style={styles.provenance}>{answerChangeRefusal}</Text>}
+            {showRecoveryCard || locatorRepair !== null || answerChangeRefusal !== null || props.progress?.reason?.message === undefined
                 || (props.cause != null && describeWorkflowStepEnding(props.progress) !== null)
                 || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
                 <Text style={styles.provenance}>{props.progress.reason.message}</Text>

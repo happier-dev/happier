@@ -27603,6 +27603,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             outputOnRunPage: "このステップが返す内容は、実行のページで確認できます。",
             needsNewStart: "新しい開始が必要",
             needsNewStartBody: "進行中の実行にはこの変更を反映できません。元に戻すか、新しく実行を開始してください。",
+            answeredWithout: "回答は有効ですが、一緒に送られた変更は反映されていません。",
+            changedMeanwhile: "その間に、この実行は別の場所で変更されました。もう一度変更してください。",
             accepted: "変更を反映しました。まだ始まっていないものすべてに適用されます。",
             computerAway: "この実行のコンピューターに接続できないため、変更はまだ使われていません。変更はここに残っています。",
             notAccepted: "この変更を使用できませんでした。ステップを確認して、もう一度お試しください。",

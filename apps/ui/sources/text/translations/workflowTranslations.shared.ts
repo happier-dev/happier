@@ -1053,6 +1053,8 @@ export const en = {
             outputOnRunPage: "What this step returns is on the Run's page.",
             needsNewStart: "Needs a new start",
             needsNewStartBody: "A Run that is already going can't take this change. Undo it, or start a new Run.",
+            answeredWithout: "The answer counts, but the change that came with it doesn't.",
+            changedMeanwhile: "This Run was changed somewhere else in the meantime. Make your change again.",
             accepted: "Your change is in. It counts for everything that hasn't begun yet.",
             computerAway: "The computer of this Run can't be reached, so your changes aren't in use yet. They are kept here.",
             notAccepted: "Happier couldn't use this change. Check the step and try again.",

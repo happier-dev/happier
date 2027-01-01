@@ -10,10 +10,11 @@ import { ExperimentPage, type ExperimentPageView } from '@/components/experiment
 import type { ExperimentReviewByTry } from '@/components/experiments/useExperimentReviews';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
+import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
-import { withNextExperimentTarget, type ExperimentCurrentTry, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
+import { listExperimentOpenTries, withNextExperimentTarget, type ExperimentCurrentTry, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
 const measure: ExperimentMeasure = {
@@ -117,6 +118,10 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     get compared_reviews() { return this.compared; },
     get refused() { return this.running; },
     get onlooker() { return this.running; },
+    get not_taken() { return this.running; },
+    get alone() { return this.running; },
+    get long_title() { return { ...this.running!, title: 'Product page under 2 seconds for somebody who opens it for the first time on a slow phone' }; },
+    get last() { return { ...this.running!, maxTries: 6 }; },
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
@@ -146,7 +151,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (the last two: a running one that takes nothing, and one that somebody else started), `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (a running one that takes nothing, and one that somebody else started), `not_taken|alone|last|long_title` (running: what was asked for with the answer wasn’t taken, one without a Session, one in its last try, and one with a long name), `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -164,6 +169,9 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
     const [problem, setProblem] = React.useState<string | null>(null);
     const [again, setAgain] = React.useState<readonly string[]>(onlooker ? [cache.id] : []);
     const [target, setTarget] = React.useState(measure.target!);
+    const [openedMs] = React.useState(Date.now);
+    const [limits, setLimits] = React.useState({ tries: scene.maxTries ?? 12, endsAtMs: openedMs + 4 * 3_600_000 });
+    const asks = scene.asksAfterId != null;
     const agentName = describeExperimentAgent('claude');
     const takes = scene.current !== null && scene.moved === undefined && scene.tries.length > 0;
     const send = () => {
@@ -172,17 +180,20 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
         setTold(t(takes && !onlooker ? 'experiments.changes.reads' : 'experiments.changes.hasIt', { name: agentName }));
     };
     return (
-        <ExperimentPage view={withNextExperimentTarget(view, target)} told={told} onToldClose={() => setTold(null)}
+        <ExperimentPage view={withNextExperimentTarget(limits.tries === scene.maxTries || scene.maxTries === null ? view : { ...view, maxTries: limits.tries }, target)} told={told} onToldClose={() => setTold(null)}
             notAgain={takes ? { agentName, has: (id) => again.includes(id), busyId: null, problem: problem === null ? null : { id: memory.id, message: problem },
                 ...(onlooker ? {} : { onChange: (id: string, anew: boolean) => refusal !== null ? setProblem(refusal) : setAgain((before) => anew ? before.filter((item) => item !== id) : [...before, id]) }) } : undefined}
-            target={takes && !onlooker ? { comparator: 'lt', value: String(target), running: scene.current!.order, onChange: async (value) => {
+            target={(takes || asks) && !onlooker ? { enough: { comparator: 'lt', value: String(target) }, limits: { ...limits, done: scene.tries.length, begun: scene.tries.length + listExperimentOpenTries(scene).length }, running: scene.beside ? null : scene.current?.order ?? null, onChange: async (change) => {
                 if (refusal !== null) return refusal;
-                setTarget(value);
-                setTold([t('experiments.changes.targetFrom', { target: capitalizeExperimentWords(`${t('experiments.comparators.lt')} ${measure.formatSpelled(value)}`), count: scene.current!.order + 1 }), t('experiments.changes.endsAsBegun', { count: scene.current!.order })].join(' '));
+                setLimits((before) => ({ tries: change.tries ?? before.tries, endsAtMs: change.endsAtMs ?? before.endsAtMs }));
+                if (change.target === undefined) return null;
+                setTarget(change.target);
+                const next = (scene.current?.order ?? scene.tries.length) + 1;
+                setTold([t('experiments.changes.targetFrom', { target: capitalizeExperimentWords(`${t('experiments.comparators.lt')} ${measure.formatSpelled(change.target)}`), count: next }), scene.current ? t('experiments.changes.endsAsBegun', { count: scene.current.order }) : null].filter(Boolean).join(' '));
                 return null;
             } } : undefined}
             tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={(lead) => <View>{lead}</View>} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
-            messageField={<View style={{ gap: 8 }}>{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={() => {}}
+            messageField={<View style={{ gap: 8 }}>{props.scene === 'not_taken' ? <FieldErrorText>{describeWorkflowReviewUpdateRefusal({ code: 'stale_revision', reviewUpdateRefused: true })}</FieldErrorText> : null}{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={props.scene === 'alone' ? undefined : () => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
             reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}

@@ -5,12 +5,14 @@ import { useDestinationVisibility } from '@/components/appShell/workspace/Destin
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
-import { readAdmittedExperimentUpdates, readExperimentEditor, readExperimentUpdates, writeExperimentUpdates, type ExperimentEditor, type ExperimentUpdates } from '@/sync/domains/workflows/experimentUpdates';
+import { readAdmittedExperimentUpdates, readExperimentEditor, readExperimentUpdates, withAcceptedExperimentAgreement, writeExperimentAgreement, type ExperimentAgreement, type ExperimentEditor, type ExperimentUpdates } from '@/sync/domains/workflows/experimentUpdates';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowRun } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
+
+import { applyExperimentEdits, holdExperimentEdit, readExperimentAsked, useHeldExperimentEdits, type ExperimentEdit } from './experimentHeldChanges';
 
 export type ExperimentChangeResult = Readonly<{ kind: 'accepted' } | { kind: 'not_the_starter' } | { kind: 'refused'; message: string }>;
 
@@ -18,8 +20,10 @@ export type ExperimentUpdating = Readonly<{
     /** Null until the Run was asked what it takes. */
     editor: ExperimentEditor['kind'] | null;
     updates: ExperimentUpdates;
-    /** Counts from the next try on. `edit` gives null where what it asks for already stands. The same words keep the same request. */
-    change: (requestId: string, edit: (updates: ExperimentUpdates) => ExperimentUpdates | null) => Promise<ExperimentChangeResult>;
+    /** How many tries and how long, as the Run has it; missing until it was asked. */
+    limits?: ExperimentAgreement['limits'];
+    /** Counts from the next try on, and while the experiment asks it goes along with the answer. The same words keep the same request. */
+    change: (requestId: string, edit: ExperimentEdit) => Promise<ExperimentChangeResult>;
 }>;
 
 /**
@@ -32,7 +36,7 @@ export function useExperimentUpdates(input: Readonly<{
     revision: number;
     definition: WorkflowDefinitionV1 | null;
     experiment: ExperimentRun | null;
-    /** There is a next try to change. */
+    /** Another try follows, or still could if there may be more of them. */
     goesOn: boolean;
     accountLifetime: ServerAccountScopeLifetime;
 }>): ExperimentUpdating | null {
@@ -43,6 +47,8 @@ export function useExperimentUpdates(input: Readonly<{
     // The Run's opened detail is the one place that holds this, for this page and for the editor of its steps.
     const detail = useWorkflowRun(runId, { scope: accountLifetime.scope })?.detail;
     const editor = React.useMemo(() => detail?.editor === undefined ? null : readExperimentEditor(detail.editor), [detail?.editor]);
+    const asked = React.useMemo(() => readExperimentAsked(experiment), [experiment]);
+    const askedKey = asked?.waiting ? asked.key : null;
     const read = React.useCallback(async (signal?: AbortSignal) => {
         const opened = await workflowRunDetailActions.getRun(runId, signal, { includeEditableSteps: true }, { workflowRunUsageMode: 'summary_only' });
         if (signal?.aborted !== true && accountLifetime.isCurrent()) publishOpenedWorkflowRunDetail(opened, accountLifetime.scope);
@@ -64,12 +70,16 @@ export function useExperimentUpdates(input: Readonly<{
             const now = readExperimentEditor(opened.editor);
             if (now.kind === 'not_the_starter') return now;
             if (now.kind === 'waiting') return { kind: 'refused', message: t('experiments.changes.waiting') };
-            const updates = edit(now.updates);
-            if (updates === null) return { kind: 'accepted' };
-            const definition = writeExperimentUpdates(now.definition, updates);
+            if (askedKey !== null) {
+                holdExperimentEdit(askedKey, edit);
+                return { kind: 'accepted' };
+            }
+            const wanted = edit(now);
+            if (wanted === null) return { kind: 'accepted' };
+            const definition = writeExperimentAgreement(now, wanted);
             const result = await workflowRunDetailActions.updateRunSteps({ runId, requestId, expectedRevision: now.revision, definition });
             if (result.kind === 'accepted') {
-                if (accountLifetime.isCurrent() && opened.editor?.kind === 'available') publishOpenedWorkflowRunDetail({ ...opened, editor: { ...opened.editor, revision: result.revision, definition } }, accountLifetime.scope);
+                if (accountLifetime.isCurrent() && opened.editor?.kind === 'available') publishOpenedWorkflowRunDetail({ ...opened, editor: withAcceptedExperimentAgreement(opened.editor, result.revision, definition, wanted) }, accountLifetime.scope);
                 return { kind: 'accepted' };
             }
             if (result.kind === 'run_access_denied') return { kind: 'not_the_starter' };
@@ -80,13 +90,19 @@ export function useExperimentUpdates(input: Readonly<{
         } catch (error) {
             return { kind: 'refused', message: resolveWorkflowProblemPresentation(error, 'run').message };
         }
-    }, [accountLifetime, read, runId]);
+    }, [accountLifetime, askedKey, read, runId]);
 
     const admitted = React.useMemo(() => readAdmittedExperimentUpdates(experiment), [experiment]);
     // Where the Run can't say what it was asked, the latest try still knows what it was told.
-    const accepted = editor?.kind === 'open' ? editor.updates : null;
-    return React.useMemo(() => offered ? {
-        editor: editor?.kind ?? null, change,
-        updates: { ...admitted, ...accepted, ...(accepted ? { said: accepted.said ?? [], dontTryAgain: accepted.dontTryAgain ?? [] } : {}) },
-    } : null, [accepted, admitted, change, editor?.kind, offered]);
+    const accepted = editor?.kind === 'open' ? editor : null;
+    // What goes along with the answer is shown like what the Run has, until the next try began or the Run refused it.
+    const held = useHeldExperimentEdits(asked?.latest && asked.refused === null ? asked.key : null);
+    return React.useMemo(() => {
+        if (!offered) return null;
+        const { updates, limits } = applyExperimentEdits({ updates: accepted?.updates ?? {}, limits: accepted?.limits }, held);
+        return {
+            editor: editor?.kind ?? null, change, limits,
+            updates: { ...admitted, ...updates, ...(accepted ? { said: updates.said ?? [], dontTryAgain: updates.dontTryAgain ?? [] } : {}) },
+        };
+    }, [accepted, admitted, change, editor?.kind, held, offered]);
 }

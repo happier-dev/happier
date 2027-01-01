@@ -8,16 +8,19 @@ import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@ha
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createFallenExperimentRows } from '@/dev/testkit/fixtures/experimentRunFixture';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowRunStepsFixture } from '@/dev/testkit/fixtures/workflowRunStepsFixture';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { readExperimentUpdates, writeExperimentUpdates, type ExperimentUpdates } from '@/sync/domains/workflows/experimentUpdates';
+import { readExperimentUpdates, writeExperimentUpdates, type ExperimentLimits, type ExperimentUpdates } from '@/sync/domains/workflows/experimentUpdates';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { t } from '@/text';
 
+import { describeExperimentEndsAt } from './experimentCopy';
+import { dropHeldExperimentEdits } from './experimentHeldChanges';
 import { ExperimentRunPage } from './ExperimentRunPage';
 
 const boundary = vi.hoisted(() => ({ execute: vi.fn<(actionId: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>>() }));
@@ -36,12 +39,17 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
 }));
 
 const RUN = 'run-product-page';
+const BEGAN_MS = Date.now() - 30 * 60_000;
 const scope = { serverId: 'home-1', accountId: 'account-1' };
 const speed = { kind: 'measure', id: 'speed', name: 'Product page', measure: 'load', unit: 's', subject: 'page', comparator: 'lt', target: '2', precision: 0, mustStay: false, proof: 'self' } as const;
 const lost = { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
 
+const HOUR_MS = 3_600_000;
+/** After the first try the Run asks, or went on with an answer. */
+type Asked = 'waiting' | Readonly<{ code: string }>;
+
 /** One try is over and the second one runs. */
-async function createRows() {
+async function createRows(asked?: Asked) {
     const address = async () => undefined;
     const input = WorkflowExperimentInputV1Schema.parse({ phase: 'rule', objective: 'Product page under 2 seconds', conditions: [speed], goodEnough: speed,
         aimFor: '', measurement: 'measure', confirmation: 'own-check', confirmationReset: '', repeats: 1, boldness: 'careful', misses: 0, strikes: 3, round: 0 });
@@ -58,11 +66,15 @@ async function createRows() {
         row('what-counts-now', [at('trials', 0)], { blockKind: 'action', input, result: rule }),
         row('build', [at('trials', 0)], { blockKind: 'step', result: { idea: 'Keep pictures longer', change: 'A day', lesson: 'Few come back' } }),
         row('measure', [at('trials', 0), at('repeat-measure', 0)], { blockKind: 'action', reading: reading('measure', 5, 3.6) }),
+        row('trials', [], { blockKind: 'loop', container: { kind: 'loop', mode: 'until', nextMemberIndex: '0', nextBodyBlockOrdinal: '0' } }, 'running'),
+        ...(asked === undefined ? [] : [row('ask-me', [at('trials', 0)], asked === 'waiting' ? { blockKind: 'wait' } : { blockKind: 'wait', result: 'continue', reason: { code: asked.code, reviewUpdateRefused: true } }, asked === 'waiting' ? 'waiting_for_review' : 'completed')]),
+        ...(asked === 'waiting' ? [] : [
         row('trials', [at('trials', 1)], frame(1), 'running'),
         row('what-counts-now', [at('trials', 1)], { blockKind: 'action', input, result: rule }),
         row('build', [at('trials', 1)], { blockKind: 'step' }, 'running'),
+        ]),
     ].map(({ blockId, path, envelope, lifecycle }, sequence) => {
-        const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-${sequence}`, runId: RUN, sequence: String(sequence), lifecycle: lifecycle as 'completed' });
+        const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-${sequence}`, runId: RUN, sequence: String(sequence), lifecycle: lifecycle as 'completed', createdAt: new Date(BEGAN_MS).toISOString() });
         return { index, parentRevision: 4, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', attempt: index.attempt,
             logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: path }, ...envelope }) };
     });
@@ -70,7 +82,7 @@ async function createRows() {
 
 type Unavailable = Extract<WorkflowRunEditorV1, { kind: 'unavailable' }>['reason'];
 /** The Home's Run: its accepted revision is what every device reads. */
-function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true }> = {}) {
+function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: true; anotherStarter?: true; asked?: 'waiting'; rows?: ReturnType<typeof createFallenExperimentRows> }> = {}) {
     const accepted = options.withoutLiteral ? { ...IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, blocks: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1.blocks.map((block) => block.id !== 'trials' || block.kind !== 'loop' ? block : {
         ...block, body: block.body.map((step) => {
             if (step.id !== 'what-counts-now' || step.kind !== 'action') return step;
@@ -80,7 +92,12 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
     const home = { revision: 4, definition: accepted, unavailable: options.unavailable, requests: new Map<string, number>(), messages: new Map<string, string>(),
         beforeUpdate: undefined as (() => Record<string, unknown> | undefined) | undefined, afterUpdate: undefined as (() => Record<string, unknown> | undefined) | undefined, session: undefined as Record<string, unknown> | undefined,
         write(updates: ExperimentUpdates) { home.definition = writeExperimentUpdates(home.definition, updates); home.revision += 1; } };
-    const rows = createRows();
+    let rows: Promise<{ index: unknown }[]> = options.rows ?? createRows(options.asked);
+    const limits = (): ExperimentLimits => {
+        const loop = home.definition.blocks.find((block) => block.id === 'trials');
+        const { maxIterations, maxElapsedMs } = loop?.kind === 'loop' && loop.repetition.kind === 'until' ? loop.repetition : {};
+        return { maxIterations: typeof maxIterations === 'number' ? maxIterations : 12, maxElapsedMs: typeof maxElapsedMs === 'number' ? maxElapsedMs : 8 * HOUR_MS };
+    };
     boundary.execute.mockImplementation(async (actionId, input) => {
         switch (actionId) {
             case 'workflow.run.invocations.list': {
@@ -88,9 +105,9 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
                 return { ok: true, result: WorkflowInvocationListResultV1Schema.parse({ invocations: invocationDetails.map(({ index }) => index), parentRevision: 4, invocationDetails }) };
             }
             case 'workflow.run.get': {
-                const { editor, ...detail } = createWorkflowRunStepsFixture({ runId: RUN, title: 'Product page', revision: home.revision, definition: home.definition, unavailable: home.unavailable, remaining: { 'what-counts-now': null } });
+                const { editor, ...detail } = createWorkflowRunStepsFixture({ runId: RUN, title: 'Product page', revision: home.revision, definition: home.definition, unavailable: home.unavailable, remaining: { trials: null, 'what-counts-now': null } });
                 return { ok: true, result: WorkflowRunGetResultV1Schema.parse({ ...detail, definition: accepted, authoredDefinition: accepted, editor: editor?.kind !== 'available' ? editor
-                    : { ...editor, steps: editor.steps.map((step) => ({ ...step, fields: options.anotherStarter ? ['timeLimit'] : ['literalInputs'], ...(options.anotherStarter ? {} : { literalInputNames: ['updates'] }) })) } }) };
+                    : { ...editor, steps: editor.steps.map((step) => step.blockId === 'trials' ? { ...step, fields: ['maxIterations', 'maxElapsedMs'], loopLimits: limits() } : ({ ...step, fields: options.anotherStarter ? ['timeLimit'] : ['literalInputs'], ...(options.anotherStarter ? {} : { literalInputNames: ['updates'] }) })) } }) };
             }
             case 'workflow.run.update': {
                 const refused = home.beforeUpdate?.();
@@ -98,10 +115,17 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
                 const id = String(input.requestId);
                 if (!home.requests.has(id)) {
                     if (input.expectedRevision !== home.revision) return { ok: true, result: { kind: 'stale_revision', revision: home.revision } };
-                    home.write(readExperimentUpdates(input.definition as typeof accepted)!);
+                    home.definition = input.definition as typeof accepted;
+                    home.revision += 1;
                     home.requests.set(id, home.revision);
                 }
                 return home.afterUpdate?.() ?? { ok: true, result: { kind: 'accepted', revision: home.requests.get(id) } };
+            }
+            case 'workflow.run.invocations.complete_review': {
+                const refused = home.beforeUpdate?.();
+                if (refused) return refused;
+                const invocation = (await rows).find(({ index }) => (index as { id: string }).id === (input.invocation as { recordId: string }).recordId)!.index;
+                return { ok: true, result: { run: createWorkflowRunSummaryFixture({ id: RUN, revision: 5, state: 'queued' }), invocation, disposition: 'completed' } };
             }
             case 'session.message.send':
                 if (home.session) return home.session;
@@ -110,15 +134,15 @@ function serve(options: Readonly<{ unavailable?: Unavailable; withoutLiteral?: t
             default: throw new Error(`Unexpected ${actionId}`);
         }
     });
-    return Object.assign(home, { updates: () => readExperimentUpdates(home.definition) });
+    return Object.assign(home, { updates: () => readExperimentUpdates(home.definition), limits, went: (reason: Readonly<{ code: string }>) => { rows = createRows(reason); } });
 }
 
-async function open(definition: Parameters<typeof ExperimentRunPage>[0]['definition'] = IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, rest: Partial<WorkflowRunSummaryV1> = {}) {
+async function open(definition: Parameters<typeof ExperimentRunPage>[0]['definition'] = IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, rest: Partial<WorkflowRunSummaryV1> = {}, props: Partial<Parameters<typeof ExperimentRunPage>[0]> = {}) {
     const run = createWorkflowRunSummaryFixture({ id: RUN, revision: 4, state: 'running', origin: { kind: 'direct', originSessionId: 'session-1' }, ...rest });
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const nothing = () => {};
     const screen = await renderScreen(<AppPaneProvider><ExperimentRunPage run={run} accountLifetime={lifetime} title="Product page" definition={definition} maxTries={12} steps={null} stepsUnderTitle={() => null}
-        inputs={{ mode: 'keep_trying' }} canAnswer initialOpenId="trials:0" onOpenSession={nothing} onOpenCommit={nothing} onOpenReviewHref={nothing} onBack={nothing} onOpenExperiments={nothing} /></AppPaneProvider>);
+        inputs={{ mode: 'keep_trying' }} canAnswer initialOpenId="trials:0" onOpenSession={nothing} onOpenCommit={nothing} onOpenReviewHref={nothing} onBack={nothing} onOpenExperiments={nothing} {...props} /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
     return screen;
 }
@@ -134,7 +158,11 @@ beforeEach(async () => {
     boundary.execute.mockReset();
     getStorage().setState({ settings: settingsDefaults, localSettings: localSettingsDefaults, workflowRunsById: {}, workflowRunDetailsById: {}, workflowRunInvocationsByRunId: {} });
 });
-afterEach(async () => { await standardCleanup(); });
+afterEach(async () => {
+    await standardCleanup();
+    // Held for as long as the App is open, and every case here has the same question.
+    dropHeldExperimentEdits(`${RUN}:ask-me-7:0`);
+});
 
 describe('what a person says to a running experiment', () => {
     it('gives the words to the next try and to the Session, each once under one name', async () => {
@@ -267,5 +295,173 @@ describe('what is good enough while it runs', () => {
         expect(screen.getTextContent()).toContain(t('experiments.changes.judgedBy', { target: 'under 2 s' }));
         expect(home.updates()!.goodEnough).toEqual({ ...speed, target: '1.65', precision: 2 });
         expect(screen.findByTestId('experiment-target-panel')).toBeNull();
+    });
+});
+
+const withoutSession = { origin: { kind: 'direct' } } as const;
+const keepTrying = { inputs: { mode: 'keep_trying', maxTries: 12, maxElapsedMs: 8 * HOUR_MS } };
+const value = (screen: Screen, testID: string) => screen.root.findAll(({ props }) => props.testID === testID)[0]!.props;
+const write = (screen: Screen, testID: string, text: string) => act(async () => value(screen, testID).onChangeText(text));
+async function openLimits(screen: Screen) {
+    await vi.waitFor(() => expect(screen.findByTestId('experiment-target')).not.toBeNull());
+    await screen.pressByTestIdAsync('experiment-target');
+}
+
+describe('how many tries and how long while it runs', () => {
+    it('gives the running experiment more tries and more time as one change, and leaves the rest as it was agreed', async () => {
+        const home = serve();
+        const screen = await open(undefined, {}, keepTrying);
+        await openLimits(screen);
+        expect(screen.getTextContent()).toContain(t('experiments.changes.targetAndLimits'));
+        expect(screen.getTextContent()).toContain(t('experiments.changes.done', { count: 1 }));
+        // The second try has begun, so there can't be fewer than two.
+        await write(screen, 'experiment-tries-value', '1');
+        expect(value(screen, 'experiment-target-change').disabled).toBe(true);
+        await write(screen, 'experiment-tries-value', '20');
+        const ends = screen.root.findAll(({ props }) => props.testIDPrefix === 'experiment-ends')[0]!.props;
+        expect(ends.tabs).toHaveLength(3);
+        expect(ends.activeTabId).toBe(String(BEGAN_MS + 8 * HOUR_MS));
+        const later = ends.tabs[0].id;
+        await act(async () => ends.onSelectTab(later));
+        await screen.pressByTestIdAsync('experiment-target-change');
+        await vi.waitFor(() => expect(screen.findByTestId('experiment-target-panel')).toBeNull());
+        expect(home.limits()).toEqual({ maxIterations: 20, maxElapsedMs: Number(later) - BEGAN_MS });
+        expect(Number(later)).toBeGreaterThan(BEGAN_MS + 8 * HOUR_MS);
+        expect(calls('workflow.run.update')).toHaveLength(1);
+        expect(home.updates()).toEqual({});
+        // It opens with what the Run has now.
+        await screen.pressByTestIdAsync('experiment-target');
+        expect(value(screen, 'experiment-tries-value').value).toBe('20');
+        expect(screen.getTextContent()).toContain(describeExperimentEndsAt(Number(later), Date.now()));
+    });
+
+    it('can go on when the last try of the agreement already runs', async () => {
+        const home = serve();
+        home.definition = { ...home.definition, blocks: home.definition.blocks.map((block) => block.id === 'trials' && block.kind === 'loop' && block.repetition.kind === 'until' ? { ...block, repetition: { ...block.repetition, maxIterations: 2 } } : block) };
+        const screen = await open(undefined, {}, { ...keepTrying, maxTries: 2 });
+        // No try follows, so nothing can be said to one.
+        expect(screen.findByTestId('experiment-dont-try-again')).not.toBeNull();
+        await openLimits(screen);
+        await write(screen, 'experiment-tries-value', '4');
+        await screen.pressByTestIdAsync('experiment-target-change');
+        await vi.waitFor(() => expect(home.limits().maxIterations).toBe(4));
+        // The press now counts for the next try instead of beginning a message.
+        await screen.pressByTestIdAsync('experiment-dont-try-again');
+        await vi.waitFor(() => expect(home.updates()!.dontTryAgain).toHaveLength(1));
+    });
+});
+
+describe('an experiment without a Session', () => {
+    it('gives the words to the next try alone, once', async () => {
+        const home = serve();
+        const screen = await open(undefined, withoutSession);
+        await vi.waitFor(() => expect(field(screen).placeholder).toBe(t('experiments.sayNext')));
+        await type(screen, 'Leave the pictures alone');
+        await send(screen);
+        await shows(screen, t('experiments.changes.reads', { name: t('experiments.changes.agent') }));
+        expect(home.updates()!.said).toEqual([{ id: expect.any(String), text: 'Leave the pictures alone' }]);
+        expect(home.messages.size).toBe(0);
+        expect(field(screen).value).toBe('');
+    });
+
+    it('has no field for somebody who did not start it', async () => {
+        serve({ anotherStarter: true });
+        const screen = await open(undefined, withoutSession);
+        await vi.waitFor(() => expect(calls('workflow.run.get')).toHaveLength(1));
+        expect(screen.findAllByTestId('experiment-message')).toHaveLength(0);
+    });
+});
+
+describe('a change while it asks', () => {
+    const asking = { ...withoutSession, state: 'waiting_for_review' } as const;
+    const answers = () => calls('workflow.run.invocations.complete_review');
+
+    it('goes along with the answer as one call, also after the page was left', async () => {
+        const home = serve({ asked: 'waiting' });
+        const first = await open(undefined, asking, keepTrying);
+        await openLimits(first);
+        await write(first, 'experiment-target-value', '1.65');
+        await write(first, 'experiment-tries-value', '20');
+        await first.pressByTestIdAsync('experiment-target-change');
+        await shows(first, 'Product page under 1.65 seconds');
+        await type(first, 'Leave the pictures alone');
+        await send(first);
+        await vi.waitFor(() => expect(field(first).value).toBe(''));
+        expect([calls('workflow.run.update'), answers()]).toEqual([[], []]);
+        await first.unmount();
+        const screen = await open(undefined, asking, keepTrying);
+        await shows(screen, 'Product page under 1.65 seconds');
+        await screen.pressByTestIdAsync('experiment-continue');
+        await vi.waitFor(() => expect(answers()).toHaveLength(1));
+        const { update, ...answer } = answers()[0]! as { update: { requestId: string; expectedRevision: number; definition: typeof home.definition } };
+        expect(answer).toMatchObject({ runId: RUN, mode: 'use_result', value: 'continue' });
+        expect(update.expectedRevision).toBe(4);
+        expect(readExperimentUpdates(update.definition)).toMatchObject({ goodEnough: { target: '1.65' }, said: [{ text: 'Leave the pictures alone' }] });
+        expect(update.definition.blocks.find((block) => block.id === 'trials')).toMatchObject({ repetition: { kind: 'until', maxIterations: 20, maxElapsedMs: { kind: 'input' } } });
+        expect([calls('workflow.run.update'), [...home.messages]]).toEqual([[], []]);
+    });
+
+    it.each([['continue', 'experiment-continue'], ['finish', 'experiment-finish']])('leaves the change out of a plain answer: %s', async (answer, button) => {
+        serve({ asked: 'waiting' });
+        const screen = await open(undefined, asking, keepTrying);
+        if (answer === 'finish') {
+            await openLimits(screen);
+            await write(screen, 'experiment-tries-value', '20');
+            await screen.pressByTestIdAsync('experiment-target-change');
+        }
+        await screen.pressByTestIdAsync(button);
+        await vi.waitFor(() => expect(answers()).toHaveLength(1));
+        expect(answers()[0]).toMatchObject({ value: answer });
+        expect(answers()[0]).not.toHaveProperty('update');
+    });
+
+    it('sends the same request again when the answer got lost', async () => {
+        const home = serve({ asked: 'waiting' });
+        const screen = await open(undefined, asking, keepTrying);
+        await openLimits(screen);
+        await write(screen, 'experiment-tries-value', '20');
+        await screen.pressByTestIdAsync('experiment-target-change');
+        home.beforeUpdate = () => { home.beforeUpdate = undefined; return lost; };
+        await screen.pressByTestIdAsync('experiment-continue');
+        await vi.waitFor(() => expect(screen.findByTestId('experiment-question-problem')).not.toBeNull());
+        await screen.pressByTestIdAsync('experiment-continue');
+        await vi.waitFor(() => expect(answers()).toHaveLength(2));
+        expect(answers()[0]!.update).toEqual(answers()[1]!.update);
+    });
+
+    it.each([['stale_revision', 'changedMeanwhile'], ['needs_new_start', 'needsNewStartBody']] as const)('says that the Run went on without the change after %s, and keeps what was typed', async (code, words) => {
+        const home = serve({ asked: 'waiting' });
+        const first = await open(undefined, asking, keepTrying);
+        await openLimits(first);
+        await write(first, 'experiment-tries-value', '20');
+        await first.pressByTestIdAsync('experiment-target-change');
+        await type(first, 'Leave the pictures alone');
+        await send(first);
+        await first.pressByTestIdAsync('experiment-continue');
+        await vi.waitFor(() => expect(answers()).toHaveLength(1));
+        await first.unmount();
+        home.went({ code });
+        const screen = await open(undefined, { ...withoutSession, revision: 5 }, keepTrying);
+        await vi.waitFor(() => expect(screen.findByTestId('experiment-change-refused')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('workflows.run.stepsEdit.answeredWithout'));
+        expect(screen.getTextContent()).toContain(t(`workflows.run.stepsEdit.${words}`));
+        await vi.waitFor(() => expect(field(screen).value).toBe('Leave the pictures alone'));
+        await openLimits(screen);
+        expect(value(screen, 'experiment-tries-value').value).toBe('20');
+        // Asked for again, it goes to the Run that is running now.
+        await screen.pressByTestIdAsync('experiment-target-change');
+        await vi.waitFor(() => expect(home.limits().maxIterations).toBe(20));
+        await vi.waitFor(() => expect(screen.findByTestId('experiment-change-refused')).toBeNull());
+    });
+});
+
+describe('a version that did not hold', () => {
+    it('tells the Session both numbers when it is kept anyway', async () => {
+        const home = serve({ rows: createFallenExperimentRows(RUN) });
+        const screen = await open(undefined, { state: 'succeeded', finishedAt: '2026-09-08T12:00:00.000Z' }, { ...keepTrying, maxTries: 2, initialOpenId: 'trials:1' });
+        await screen.pressByTestIdAsync('experiment-keep-anyway');
+        await vi.waitFor(() => expect(home.messages.size).toBe(1));
+        expect([...home.messages.values()]).toEqual([t('experiments.messages.keepNotHeld', { title: 'Product page', version: t('experiments.messageVersion', { name: 'Load only this page', revision: 'c'.repeat(7) }), first: '1.8 s', again: '2.4 s' })]);
+        expect(screen.getTextContent()).toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
     });
 });

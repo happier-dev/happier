@@ -91,7 +91,7 @@ export function ExperimentPage(props: Readonly<{
     onTryDifferently?: (id: string) => void;
     onDontTryAgain?: (id: string) => void;
     notAgain?: ExperimentNotAgain | undefined;
-    /** What counts as good enough can still be changed for the next try. */
+    /** What counts as good enough, and how long it goes on, can still be changed for the next try. */
     target?: ExperimentTargetChange | undefined;
     /** Said for a moment over the field: what was just taken, and from when it counts. */
     told?: string | null;
@@ -140,14 +140,16 @@ export function ExperimentPage(props: Readonly<{
     );
     const session = props.onOpenSession ? <IconButton testID="experiment-session" iconName="chat-circle-dots" variant="plain" accessibilityLabel={t('experiments.openSession')} onPress={props.onOpenSession} /> : null;
     const goal = view.measure.target === null ? '' : capitalizeExperimentWords(view.measure.formatTarget(view.measure.target));
-    const spending = props.target ? <ExperimentTargetButton measure={view.measure} title={view.spending ?? goal} target={props.target} />
+    const spending = props.target ? <ExperimentTargetButton measure={view.measure} title={view.spending ?? (goal || t('experiments.atMostTries', { tries: String(view.maxTries) }))} target={props.target} />
         : view.spending ? <Text variant="body" emphasis="medium" style={styles.quiet} numberOfLines={1}>{view.spending}</Text> : null;
 
     const best = readExperimentBestValue(view);
     const keptAnyway = view.tries.some((item) => item.id === view.bestId && item.outcome === 'not_confirmed');
     const more = props.more && view.end !== null && (MORE_ENDS.has(view.end) || isExperimentStartUnmeasured(view)) && !view.compared && view.confirmed !== 'did_not_hold' && view.before.problem === undefined ? props.more : null;
-    // Two ways on share the width of a phone.
-    const grow = !beside && more ? styles.grow : undefined;
+    /** What was best didn’t hold: it goes on from what is left. */
+    const goOn = props.more && view.end !== null && view.confirmed === 'did_not_hold' && !view.compared && view.before.problem === undefined ? props.more : null;
+    // The ways on share the width of a phone.
+    const grow = !beside && (more || goOn) ? styles.grow : undefined;
     /** A Review that is there stands in place of asking for one. */
     const readReview = (id: string | null): ExperimentReviewAction | undefined => {
         const review = id === null ? undefined : props.reviewByTry?.get(id)?.review;
@@ -164,9 +166,10 @@ export function ExperimentPage(props: Readonly<{
             {props.onRepair ? <RoundButton testID="experiment-repair" size="normal" title={t('experiments.repair')} onPress={props.onRepair} /> : null}
         </View>
         : view.confirmed === 'did_not_hold'
-        ? <View style={styles.controls}>
-            {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
-            {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
+        ? <View style={grow ? [styles.controls, styles.share] : styles.controls}>
+            {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" style={grow} display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
+            {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" style={grow} {...(goOn ? { display: 'secondary' as const } : {})} title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
+            {goOn && best !== null ? <RoundButton testID="experiment-go-on" size="normal" style={grow} title={t('experiments.goOnFrom', { value: view.measure.format(best) })} onPress={goOn.onStart} /> : null}
         </View>
         : view.bestId === null ? null
         : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
@@ -236,7 +239,7 @@ export function ExperimentPage(props: Readonly<{
 
     const main = (
         <View testID="experiment-page" style={styles.root} onLayout={onMainLayout}>
-            <PaneHeader title={view.title} onBack={props.onOpenExperiments} backLabel={props.onOpenExperiments ? t('experiments.crumb') : undefined}
+            <PaneHeader toolbarKeepsWidth title={view.title} onBack={props.onOpenExperiments} backLabel={props.onOpenExperiments ? t('experiments.crumb') : undefined}
                 toolbar={<View style={[styles.toolbar, roomy ? null : styles.toolbarTight]}>{tabs}{spending}{controls}{session}</View>} />
             {props.note ? <View style={styles.note}>{props.note}</View> : null}
             <View style={styles.body}>

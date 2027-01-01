@@ -25,14 +25,19 @@ import type { ExperimentView } from './experimentView';
 export type ExperimentMessageFieldHandle = Readonly<{
     /** Puts the beginning of a message into the field, for the person to finish. */
     begin: (text: string) => void;
+    /** Gives back words that weren't taken after all, unless something new was begun. */
+    restore: (text: string) => void;
 }>;
 
 const MAX_HEIGHT_PX = 120;
 
-/** Says something to the Session an experiment came from. The words stay a draft of this experiment until they were accepted. */
+/**
+ * Says something to the next try, and to the Session an experiment came from where there is one. The words stay a
+ * draft until they were accepted; without a Session they are a draft of this page alone.
+ */
 export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHandle, Readonly<{
     runId: string;
-    sessionId: string;
+    sessionId?: string | undefined;
     accountLifetime: ServerAccountScopeLifetime;
     view: Pick<ExperimentView, 'end' | 'visitors'>;
     /** Somebody who can only write to its Session: the field doesn't promise the next try then. */
@@ -46,19 +51,22 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
     const [instanceId] = React.useState(randomUUID);
     const owner = useRepositoryComposerDocumentOwner({
         scopeLifetime: accountLifetime,
-        ref: React.useMemo(() => ({ kind: 'participantMessage' as const, sessionId, instanceId }), [instanceId, sessionId]),
-        address: React.useMemo(() => ({ kind: 'run' as const, sessionId, runId }), [runId, sessionId]),
+        ref: React.useMemo(() => ({ kind: 'participantMessage' as const, sessionId: sessionId ?? runId, instanceId }), [instanceId, runId, sessionId]),
+        address: React.useMemo(() => sessionId === undefined ? null : { kind: 'run' as const, sessionId, runId }, [runId, sessionId]),
         capabilities: { text: true, references: false, attachments: false, submit: true },
         isCurrent: () => accountLifetime.isCurrent(),
     });
-    const agentId = useSessionSelector(sessionId, serverId, (session) => resolveAgentIdFromSessionMetadata(session?.metadata ?? null));
+    const agentId = useSessionSelector(sessionId ?? '', serverId, (session) => resolveAgentIdFromSessionMetadata(session?.metadata ?? null));
     const input = React.useRef<MultiTextInputHandle>(null);
     const [sending, setSending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
     /** One name for the same words, however often they are sent: they count once, and arrive once. */
     const attempt = React.useRef<Readonly<{ id: string; text: string }> | null>(null);
     const write = React.useCallback((text: string) => owner.replaceDocument({ ...owner.read().document, text }), [owner]);
-    React.useImperativeHandle(ref, () => ({ begin: (text) => { write(text); input.current?.focus(); } }), [write]);
+    React.useImperativeHandle(ref, () => ({
+        begin: (text) => { write(text); input.current?.focus(); },
+        restore: (text) => { if (owner.read().document.text.trim() === '') write(text); },
+    }), [owner, write]);
 
     const send = () => {
         const message = owner.read().document.text.trim();
@@ -70,7 +78,7 @@ export const ExperimentMessageField = React.forwardRef<ExperimentMessageFieldHan
         const say = async () => {
             const refused = await props.onSay?.(id, message) ?? null;
             if (refused !== null) return setProblem(refused);
-            const failure = await sendNoteToLead({ sessionId, message, serverId, expectedAccountId: accountId, localId: id, unconfirmedTitle: t('experiments.messageUnconfirmed') });
+            const failure = sessionId === undefined ? null : await sendNoteToLead({ sessionId, message, serverId, expectedAccountId: accountId, localId: id, unconfirmedTitle: t('experiments.messageUnconfirmed') });
             if (failure !== null) return setProblem(failure.message ?? failure.title);
             // What was typed while the message was on its way stays.
             owner.clearAccepted(accepted);

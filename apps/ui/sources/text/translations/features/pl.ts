@@ -27695,6 +27695,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             outputOnRunPage: "To, co zwraca ten krok, jest na stronie uruchomienia.",
             needsNewStart: "Wymaga nowego startu",
             needsNewStartBody: "Trwające uruchomienie nie może przyjąć tej zmiany. Cofnij ją lub zacznij nowe uruchomienie.",
+            answeredWithout: "Odpowiedź się liczy, ale zmiana wysłana razem z nią nie.",
+            changedMeanwhile: "W międzyczasie to uruchomienie zmieniono gdzie indziej. Wprowadź swoją zmianę ponownie.",
             accepted: "Zmiana działa. Obejmuje wszystko, co jeszcze się nie zaczęło.",
             computerAway: "Komputer tego uruchomienia jest nieosiągalny, więc zmiany jeszcze nie działają. Są tu zachowane.",
             notAccepted: "Happier nie mógł użyć tej zmiany. Sprawdź krok i spróbuj ponownie.",
