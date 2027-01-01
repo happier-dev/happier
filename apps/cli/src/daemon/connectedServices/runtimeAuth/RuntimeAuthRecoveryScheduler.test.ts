@@ -735,7 +735,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
           expect(await scheduler.settleUsageLimitWaitAfterSessionTurn({ sessionId,
             observedAtMs: Date.now() + 1, status: 'completed' })).toBe(true);
           expect(scheduler.read(sessionId)).toMatchObject({
-            status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded', nextRetryAtMs: null,
+            status: 'recovered', terminalReason: 'usage_limit_recovery_superseded', nextRetryAtMs: null,
           });
         } else {
           const proof = await scheduler.markProviderOutcomeProofByIdentity({ sessionId, serviceId, groupId, profileId,

@@ -66,6 +66,51 @@ it('tells the history at once that the person cancelled the wait, with nothing e
   }
 });
 
+it.each([
+  { outcome: 'answered after switching', expected: [] },
+  { outcome: 'answered after waiting', expected: ['retry_scheduled', 'recovered'] },
+  { outcome: 'stopped', expected: ['cancelled'] },
+  { outcome: 'gave up', expected: ['cancelled'] },
+] as const)('projects the pool recovery history when the Session $outcome', async ({ outcome, expected }) => {
+  const sessionId = 'pool-session';
+  const classification = { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex',
+    profileId: 'primary', groupId: 'pool', resetsAtMs: null, planType: null, rateLimits: null,
+    source: 'structured_provider_error' } as const;
+  const key = { sessionId, serviceId: classification.serviceId, profileId: classification.profileId, groupId: classification.groupId };
+  const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000,
+    recover: async () => ({ status: 'not_classified' }) });
+  try {
+    const { attemptId } = await scheduler.beginClassifiedFailure({ sessionId, reportId: 'limit-report', classification });
+    if (!attemptId) throw new Error('Expected the pool refusal to open a recovery attempt');
+    if (outcome === 'answered after waiting' || outcome === 'gave up') {
+      await scheduler.settleResultByKey({ ...key, expectedAttemptId: attemptId, classificationFailureKind: 'usage_limit',
+        classificationResetsAtMs: null, result: { status: 'pool_used_up', preservePoolWait: outcome === 'answered after waiting' } });
+    }
+    if (outcome !== 'gave up') {
+      const result = outcome === 'answered after waiting'
+        ? { status: 'credential_refreshed', activeProfileId: 'primary', generation: 1 }
+        : { status: 'switched', activeProfileId: 'backup', generation: 2 };
+      await expect(scheduler.markAwaitingProviderOutcomeProofByKey({ ...key, expectedAttemptId: attemptId, result }))
+        .resolves.toMatchObject({ status: 'resumed_awaiting_proof', pendingTargetProfileId: result.activeProfileId });
+      if (outcome === 'stopped') {
+        await scheduler.cancel({ sessionId, reason: 'session_stopped' });
+      } else {
+        await expect(scheduler.settleUsageLimitWaitAfterSessionTurn({
+          sessionId, status: 'completed', readTerminalAtMs: async () => 1_001,
+        })).resolves.toBe(true);
+      }
+    }
+    const statuses: string[] = [];
+    await scheduler.drainPendingVisibleEvents(async delivery => {
+      const line = readRuntimeAuthRecoveryTranscriptLine(delivery);
+      if (line) statuses.push(line.status);
+    }, sessionId);
+    expect(statuses).toEqual(expected);
+  } finally {
+    scheduler.dispose();
+  }
+});
+
 describe('runtime-auth background presentation admission', () => {
   it('parks an unavailable receiver without polling and delivers retained custody after an explicit wake', async () => {
     vi.useFakeTimers();

@@ -29653,6 +29653,7 @@ describe('startDaemonSessionControlRuntime', () => {
             | {
                 enqueueHandlerFailure: (input: {
                     sessionId: string;
+                    reportId: string;
                     switchesThisTurn: number;
                     classification: {
                         kind: 'usage_limit';
@@ -29689,6 +29690,7 @@ describe('startDaemonSessionControlRuntime', () => {
             | undefined;
         await runtimeAuthRecoveryScheduler?.enqueueHandlerFailure({
             sessionId: 'sess-activity-proof-only',
+            reportId: 'gemini-pool-refusal',
             switchesThisTurn: 0,
             classification: {
                 kind: 'usage_limit',
@@ -29765,7 +29767,7 @@ describe('startDaemonSessionControlRuntime', () => {
             sessionId, turnId, event: 'assistant_message_end', terminalStatus: 'completed',
         })).toMatchObject({ turnCustody: { status: 'recorded' } });
         await expect.poll(() => runtimeAuthRecoveryScheduler?.readForSession(sessionId)).toEqual([
-            expect.objectContaining({ status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded' }),
+            expect.objectContaining({ status: 'recovered', terminalReason: 'usage_limit_recovery_superseded' }),
         ]);
     });
 

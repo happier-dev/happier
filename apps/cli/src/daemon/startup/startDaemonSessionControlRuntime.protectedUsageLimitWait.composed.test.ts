@@ -635,7 +635,10 @@ it.each(['answered', 'stopped', 'refused again'] as const)('keeps a connected-ac
     await expect(queue.accept('message-3')).resolves.toMatchObject({ ok: true, didResolve: true });
   }
   await expect.poll(readWait, { timeout: 5_000 }).toMatchObject({ status: 'cleared', dueAtMs: null });
-  expect(readAttempt()).toMatchObject({ status: 'cancelled', terminalReason: 'usage_limit_recovery_superseded' });
+  expect(readAttempt()).toMatchObject({
+    status: outcome === 'answered' ? 'recovered' : 'cancelled',
+    terminalReason: 'usage_limit_recovery_superseded',
+  });
   if (outcome === 'stopped') return;
 
   const thirdRefusal: SessionRuntimeIssueV1 = { ...issue, agentTurnId: 'message-3', occurredAt: resetAtMs + 4,

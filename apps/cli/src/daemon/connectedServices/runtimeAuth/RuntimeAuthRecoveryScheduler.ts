@@ -2458,20 +2458,22 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       && observedAtMs > Math.max(intent.armedAtMs, readRuntimeAuthRecoveryTiming(intent).classificationObservedAtMs);
     let settled = false;
     for (const intent of candidates.filter(superseded)) {
-      const result = await this.#scheduler.cancel({
-        sessionId: this.#keyForIntent(intent),
-        matches: current => current.attemptId === intent.attemptId && superseded(current),
-        selectIntent: current => current && {
-          ...current,
-          terminalReason: 'usage_limit_recovery_superseded',
-          lastError: 'usage_limit_recovery_superseded',
-        },
-      });
+      const result = input.status === 'completed'
+        ? await this.#markRecovered(intent, superseded, 'usage_limit_recovery_superseded')
+        : await this.#scheduler.cancel({
+          sessionId: this.#keyForIntent(intent),
+          matches: current => current.attemptId === intent.attemptId && superseded(current),
+          selectIntent: current => current && {
+            ...current,
+            terminalReason: 'usage_limit_recovery_superseded',
+            lastError: 'usage_limit_recovery_superseded',
+          },
+        });
       settled ||= result !== null;
     }
     if (!settled) return false;
     this.#notifyInputContinuation(input.sessionId);
-    this.wakePendingVisibleEventDrain(input.sessionId);
+    if (input.status === 'cancelled') this.wakePendingVisibleEventDrain(input.sessionId);
     return true;
   }
 
@@ -2698,7 +2700,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         if (resolved) cleared.push(resolved);
         continue;
       }
-      const succeeded = await this.#markSucceededByProviderAnswer(intent,
+      const succeeded = await this.#markRecovered(intent,
         (current) => isApplicableRuntimeAuthRecoveryProof(current, input));
       if (succeeded) cleared.push(succeeded);
     }
@@ -2717,15 +2719,16 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       && input.observedAtMs >= intent.armedAtMs;
     const recovered: RuntimeAuthRecoveryIntent[] = [];
     for (const intent of this.#readForSession(input.sessionId).filter(answers)) {
-      const succeeded = await this.#markSucceededByProviderAnswer(intent, answers);
+      const succeeded = await this.#markRecovered(intent, answers);
       if (succeeded) recovered.push(succeeded);
     }
     return recovered;
   }
 
-  async #markSucceededByProviderAnswer(
+  async #markRecovered(
     intent: RuntimeAuthRecoveryIntent,
     stillApplies: (current: RuntimeAuthRecoveryIntent) => boolean,
+    terminalReason: 'provider_outcome_proven' | 'usage_limit_recovery_superseded' = 'provider_outcome_proven',
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const key = this.#keyForIntent(intent);
     const recovered = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
@@ -2747,7 +2750,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           status: 'recovered',
           nextRetryAtMs: null,
           terminalAtMs: this.#nowMs(),
-          terminalReason: 'provider_outcome_proven',
+          terminalReason,
         }, 'recovered', readRecoveredReason(current));
         return { intent: next, result: next };
       },
