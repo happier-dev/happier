@@ -39,6 +39,7 @@ import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupD
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let pinnedSessionKeysV1: string[] = [];
+const announceForAccessibilitySpy = vi.hoisted(() => vi.fn());
 const routerNavigateSpy = vi.hoisted(() => vi.fn());
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const home = createHomeGovernanceHarness();
@@ -252,6 +253,7 @@ vi.mock('react-native', async () => {
             Dimensions: { get: () => ({ ...nativeBoundary.window, scale: 2, fontScale: 1 }),
                 addEventListener: () => ({ remove() {} }) },
             useWindowDimensions: () => ({ ...nativeBoundary.window, scale: 2, fontScale: 1 }),
+            AccessibilityInfo: { announceForAccessibility: announceForAccessibilitySpy },
             TurboModuleRegistry: { get: () => ({}) },
         });
 });
@@ -1206,6 +1208,45 @@ describe('SessionsList (native virtualization)', () => {
             await screen.pressByTestIdAsync(disclosure);
             expect(findSessionItem(screen, sessionA.id)).not.toBeNull();
         } finally { await screen.unmount(); }
+    });
+
+    it('announces the displayed Session name when a row moves into a Section', async () => {
+        const { t } = await import('@/text');
+        const { buildSessionSectionGroupKey } = await import('@/sync/domains/session/organization/sections');
+        const serverId = 'srv_server_a';
+        const workspace = { t: 'workspaceScope', serverId, machineId: 'machine-stale', rootPath: '/Users/test/stale-repo' } as const;
+        const folder = { id: 'release', workspace, parentId: null, name: 'Launch decisions', createdAt: 1, updatedAt: 1 };
+        const session = { ...sessionA, metadata: { ...sessionA.metadata!, name: 'Payments plan' } };
+        const groupKey = buildSessionSectionGroupKey({ serverId, sectionId: folder.id });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { sessions: { folders: { enabled: true }, filteredListing: { enabled: false } } },
+        }) } });
+        mockVisibleSessionListViewData = [
+            { type: 'header', headerKind: 'project', title: 'Project', groupKey: defaultProjectGroupKey, serverId, workspace },
+            { type: 'session', groupKind: 'project', session, groupKey: defaultProjectGroupKey, serverId, workspace },
+            { type: 'header', headerKind: 'folder', title: folder.name, groupKey, folderId: folder.id, serverId, workspace },
+        ];
+        folderSnapshot = buildSessionOrganizationSnapshotFromLegacyTestSettings({
+            serverId, sessionFoldersV1: { folders: [folder] },
+        });
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata });
+        home.answer(homeA, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: { session: record } });
+        home.answer(homeA, organizationBatchPath, { body: { results: [
+            { sessionId: session.id, ok: true, result: { sessionId: session.id, folderId: folder.id } },
+        ] } });
+
+        const screen = await renderSessionsList();
+        try {
+            const row = expectPresent(findSessionItem(screen, session.id), 'expected movable Session row');
+            announceForAccessibilitySpy.mockClear();
+            await act(async () => { row.props.sectionMove.choose({ kind: 'section', sectionId: folder.id }); });
+            await waitForHomeGovernance(() => expect(announceForAccessibilitySpy).toHaveBeenCalledOnce());
+            expect(announceForAccessibilitySpy).toHaveBeenCalledWith(
+                t('sessionsList.dragA11yDroppedNest', { item: 'Payments plan', destination: folder.name }),
+            );
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['existing', 'create', 'cancel'] as const)('handles %s in bulk Move with two selected Sessions and a collapsed folder', async (choice) => {

@@ -185,7 +185,10 @@ import { useSessionListFoldCommands, writeSessionListGroupCollapsed } from './us
 import { useSessionListBranches } from './useSessionListBranches';
 import { buildNewSessionInFolderRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { sessionListDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { readUnreadSessionName } from '@/utils/sessions/sessionUtils';
+import { readWorkflowSessionOccurrence } from './row/useWorkflowSessionOccurrence';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { compareSessionFolderWorkspaceRefs, readSessionListHeaderProjectRef, resolveDurableWorkspaceRefForSessionListHeader } from '@/sync/domains/session/folders/workspaceRefs';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -1752,11 +1755,11 @@ export function useSessionListViewStateFromPaneState(
         hideInactiveSessions: hideInactiveSessions === true,
         navigate: navigateToSessionTarget,
     });
-    const rowLabelByTreeRowId = React.useMemo(() => {
-        const labels = new Map<string, string>();
+    const rowLabelSourceByTreeRowId = React.useMemo(() => {
+        const labels = new Map<string, string | Extract<SessionListIndexItem, { type: 'session' }>>();
         for (const item of renderedListItems) {
             if (item.type === 'session') {
-                labels.set(resolveTreeRowIdForSessionItem(item), item.sessionId);
+                labels.set(resolveTreeRowIdForSessionItem(item), item);
                 continue;
             }
             if (item.type !== 'header') continue;
@@ -1769,20 +1772,32 @@ export function useSessionListViewStateFromPaneState(
         }
         return labels;
     }, [renderedListItems]);
-
-
+    const readRowLabel = React.useCallback((rowId: string): string | null => {
+        const label = rowLabelSourceByTreeRowId.get(rowId);
+        if (!label || typeof label === 'string') return label ?? null;
+        const state = getStorage().getState();
+        const { sessionId, serverId } = label;
+        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+        if (!row) return readUnreadSessionName();
+        const occurrence = readWorkflowSessionOccurrence(state, {
+            sessionId, serverId, origin: row.origin,
+            enabled: (label.reportsDepth ?? 0) > 0 && rowViewport.isSubscribed(resolveSessionListRowStoreScopeKey(label))
+                && isSessionContentReadable(readSessionContentAvailability(row)),
+        });
+        return occurrence?.title ?? sessionListDisplayTitle(row, serverId);
+    }, [rowLabelSourceByTreeRowId, rowViewport]);
 
     const resolveDropResultDestinationLabel = React.useCallback((
         result: Parameters<typeof sessionListA11y.announceDropResult>[0]['result'],
     ) => {
         const instruction = result.instruction;
         if (instruction.kind === 'move-to-root') return t('sessionsList.moveToWorkspaceRoot');
-        if (instruction.kind === 'nest-into') return rowLabelByTreeRowId.get(instruction.targetId) ?? null;
+        if (instruction.kind === 'nest-into') return readRowLabel(instruction.targetId);
         if (instruction.kind === 'reorder-before' || instruction.kind === 'reorder-after') {
-            return rowLabelByTreeRowId.get(instruction.targetId) ?? null;
+            return readRowLabel(instruction.targetId);
         }
         return null;
-    }, [rowLabelByTreeRowId]);
+    }, [readRowLabel]);
 
     // Read at activation only: the sheet names the Session by its title, never its id, without a per-row read.
     const renderedListItemsRef = React.useRef(renderedListItems);
@@ -1802,13 +1817,6 @@ export function useSessionListViewStateFromPaneState(
         })) return requestSectionDraft(serverId, create, parent);
         return (await createSessionFolderWithPrompt(create, parent ? 'folder' : 'section')) ?? false;
     }, [requestSectionDraft]);
-    const resolveSessionTitleForTreeRow = React.useCallback((sourceRowId: string): string | null => {
-        const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
-            && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
-        if (!item || item.type !== 'session') return null;
-        const row = readSessionListRowForServerId(getStorage().getState().sessionListRowsByServerId, item.serverId ?? null, item.sessionId);
-        return row ? getSessionName(row, item.serverId ?? null) : null;
-    }, []);
     const findSessionItemForTreeRow = React.useCallback((sourceRowId: string) => {
         const item = renderedListItemsRef.current.find((candidate) => candidate.type === 'session'
             && resolveTreeRowIdForSessionItem(candidate) === sourceRowId);
@@ -1922,7 +1930,7 @@ export function useSessionListViewStateFromPaneState(
         const projectKey = readSessionListItemProjectKey(item) ?? folder?.projectKey;
         const folderWorkspace = folder?.project ?? null;
         await openMoveSheet({
-            sourceLabel: resolveSessionTitleForTreeRow(sourceRowId) ?? sourceLabel,
+            sourceLabel,
             runtime,
             prepareSource: () => rowInteractions.prepareTreeRowSource(sourceRowId),
             folderChoices: {
@@ -1947,7 +1955,7 @@ export function useSessionListViewStateFromPaneState(
                 },
             },
         });
-    }, [findSessionItemForTreeRow, moveTreeRowToSection, openMoveSheet, resolveSessionTitleForTreeRow,
+    }, [findSessionItemForTreeRow, moveTreeRowToSection, openMoveSheet,
         rowInteractions.entityDragDrop.runtime, rowInteractions.entityDragDrop.targetId, rowInteractions.prepareTreeRowSource]);
 
     const moveTreeRowByKeyboard = React.useCallback((
@@ -1980,6 +1988,7 @@ export function useSessionListViewStateFromPaneState(
         void virtualizedListRef.current?.scrollToIndex({ index, animated: !reducedMotion, viewPosition: 0 });
     };
     const getRowMoveActionHandlers = useSessionListRowMoveActionHandlers({
+        readRowLabel: rowId => readRowLabel(rowId) ?? readUnreadSessionName(),
         openMoveSheetForTreeRow,
         moveTreeRowToWorkspaceRoot,
         moveTreeRowByKeyboard,
@@ -1996,22 +2005,22 @@ export function useSessionListViewStateFromPaneState(
                 'sessions.row.moveToFolder': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    void openMoveSheetForTreeRow(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'));
+                    void openMoveSheetForTreeRow(rowId, readRowLabel(rowId) ?? readUnreadSessionName());
                 },
                 'sessions.row.moveToWorkspaceRoot': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowToWorkspaceRoot(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'));
+                    moveTreeRowToWorkspaceRoot(rowId, readRowLabel(rowId) ?? readUnreadSessionName());
                 },
                 'sessions.row.moveUp': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowByKeyboard(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'), 'up');
+                    moveTreeRowByKeyboard(rowId, readRowLabel(rowId) ?? readUnreadSessionName(), 'up');
                 },
                 'sessions.row.moveDown': () => {
                     const rowId = resolveSessionTreeRowId(activeSessionKey, knownSessionEntries);
                     if (!rowId) return;
-                    moveTreeRowByKeyboard(rowId, rowLabelByTreeRowId.get(rowId) ?? t('sessionsList.sessionFallbackLabel'), 'down');
+                    moveTreeRowByKeyboard(rowId, readRowLabel(rowId) ?? readUnreadSessionName(), 'down');
                 },
             }
             : {}
@@ -2021,7 +2030,7 @@ export function useSessionListViewStateFromPaneState(
         moveTreeRowByKeyboard,
         moveTreeRowToWorkspaceRoot,
         openMoveSheetForTreeRow,
-        rowLabelByTreeRowId,
+        readRowLabel,
         surfaceOwnership.interactive,
     ]));
 
@@ -2385,10 +2394,7 @@ export function useSessionListViewStateFromPaneState(
         item: Extract<SessionListIndexItem, { type: 'session' }>,
     ) => {
         const treeRowIdForItem = resolveTreeRowIdForSessionItem(item);
-        const moveActionHandlers = getRowMoveActionHandlers({
-            sourceRowId: treeRowIdForItem,
-            sourceLabel: rowLabelByTreeRowId.get(treeRowIdForItem) ?? item.sessionId,
-        });
+        const moveActionHandlers = getRowMoveActionHandlers({ sourceRowId: treeRowIdForItem });
         const canUseSessionFolders = resolveSessionListItemOrganizationEligibility(item, {
             foldersFeatureEnabled: isFolderActionsEnabledForServerId(item.serverId),
         }).canUseSessionFolders;
@@ -2489,7 +2495,6 @@ export function useSessionListViewStateFromPaneState(
         shellFlags.showPinnedServerBadge,
         shellFlags.showServerBadge,
         getRowMoveActionHandlers,
-        rowLabelByTreeRowId,
     ]);
 
     const addressedRunWindows = renderPaneState.addressedWorkflowRunWindows;

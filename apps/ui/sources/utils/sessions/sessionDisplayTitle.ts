@@ -4,7 +4,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 
-import { getSessionName, readSessionOwnTitle, resolveLockedSessionTitle } from './sessionUtils';
+import { getSessionName, isUntitledSessionName, readSessionOwnTitle, resolveLockedSessionTitle } from './sessionUtils';
 
 function isSessionTitleReadable(source: SessionDisplayNameSource): boolean {
     // Layout-1 owner identity is opened with Account material, independently of
@@ -30,6 +30,14 @@ export function sessionDisplayTitle(source: SessionDisplayNameSource | null, ser
     if (!source) return null;
     const title = getSessionName(source, serverId ?? source.serverId, options);
     return isSessionTitleReadable(source) ? title : resolveLockedSessionTitle(source, title);
+}
+
+export function sessionListDisplayTitle(
+    source: SessionDisplayNameSource,
+    serverId?: string | null,
+    savedTitle = sessionDisplayTitle(source, serverId, { fallbackToWorkspace: false }),
+): string {
+    return isUntitledSessionName(savedTitle) ? sessionDisplayTitle(source, serverId) : savedTitle;
 }
 
 /** The title of one projected source. A projection's other arguments aren't this title's Home. */
