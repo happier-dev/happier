@@ -71,7 +71,7 @@ export function usePlanStepAgents(
     const titles = useSessionDisplayTitles(addresses);
     const titlesBySession = new Map(addresses.map(({ sessionId }, index) => [sessionId, titles[index]]));
     const profiles = useHomeAccountProfiles(serverId, peopleIds, scope?.accountId);
-    const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map(step => {
+    const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map((step): PlanCardStep => {
         const task = byStep.get(step.id);
         if (!task) return step;
         const picked = assignments.get(task.id);
@@ -90,7 +90,7 @@ export function usePlanStepAgents(
             }
             const name = titlesBySession.get(saved.sessionId) ?? t('common.unknown');
             return { ...step, who: { kind: 'agent', name, mark: null },
-                assignment: { kind: saved.kind === 'returned' ? 'returned' : 'given' } };
+                assignment: saved.kind === 'returned' ? { kind: 'returned' } : { kind: 'given' } };
         }
         if (picked) return {
             ...step,

@@ -2110,6 +2110,36 @@ it.each([false, true])('repair F shows and changes the authored agent before sav
 });
 
 describe('accepted Session plan start recovery', () => {
+    it('folds a reloaded plan without listing the lead Session as a returning worker', async () => {
+        const original = await renderPlan({ graph: tasks, offer: true, continuingOffer: true, receiveReferences: true });
+        await original.screen.pressByTestIdAsync('plan-card-save');
+        await waitForHomeGovernance(() => expect(original.readTasks().map(row => row.title)).toEqual(expect.arrayContaining(tasks.map(task => task.title))));
+        const retainedTaskRows = original.readTaskRows().map(row => {
+            if (row.key === 'todo.index' || !row.value) return row;
+            const todo = TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v);
+            if (!tasks.some(task => task.title === todo.title)) return row;
+            const { attemptBinding: _attemptBinding, ...stored } = todo;
+            const sessionId = todo.title === tasks[0]!.title ? original.sessionId : 'outside-session';
+            const settled = TodoItemV1StoredSchema.parse({
+                ...stored, state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'earlier-session' },
+                settledClaim: { attempt: { sessionId }, expectedVersion: row.version },
+            });
+            return { ...row, version: row.version + 1,
+                value: Buffer.from(JSON.stringify({ t: 'plain', v: settled })).toString('base64') };
+        });
+        await original.screen.unmount();
+
+        const reopened = await renderPlan({ graph: tasks, offer: true, startedOffer: true, retainedTaskRows });
+        await act(async () => { reopened.setHistoryLoaded(true); });
+        await waitForHomeGovernance(() => {
+            expect(reopened.screen.getTextContent()).toContain('tools.fullView.show');
+            expect(reopened.screen.getTextContent()).toContain('sessionWork.cameBack.person.cameBack');
+            const assignments = reopened.screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('plan-step-assignment:'));
+            expect([...new Set(assignments.map(node => node.props.testID))]).toEqual(['plan-step-assignment:task:verify:title']);
+        });
+    });
+
     async function pickUnavailableBot(plan: Awaited<ReturnType<typeof renderPlan>>, stepId: string) {
         const { screen, serverId } = plan;
         await screen.pressByTestIdAsync(`plan-step-agent:${stepId}`);

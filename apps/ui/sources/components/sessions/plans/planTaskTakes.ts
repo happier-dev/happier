@@ -61,7 +61,10 @@ function readSavedPlanStepAssignment(todo: PlanStartTask, leadSessionId: string,
     const claimedBy = readTodoClaimedSessionIdV1(todo);
     if (claimedBy) return claimedBy === leadSessionId ? undefined : { kind: 'session', sessionId: claimedBy };
     if (todo.ask && todo.ask.answer === undefined) return { kind: 'asked', accountId: todo.ask.to };
-    if (todo.lastReturned && isPlanStepSettled(todo)) return { kind: 'returned', sessionId: todo.lastReturned.by.sessionId };
+    if (todo.lastReturned && isPlanStepSettled(todo)) {
+        const sessionId = todo.lastReturned.by.sessionId;
+        return sessionId === leadSessionId ? undefined : { kind: 'returned', sessionId };
+    }
     if (responsible) return { kind: 'person', accountId: responsible };
     if (todo.assignee?.kind === 'session') {
         return todo.assignee.sessionId === leadSessionId ? undefined : { kind: 'session', sessionId: todo.assignee.sessionId };
