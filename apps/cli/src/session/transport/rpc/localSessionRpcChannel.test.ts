@@ -599,6 +599,31 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     } finally { await live.retire(); }
   });
 
+  it('reaches the host on the kept connection after the calling process was busy for longer than an idle limit', async () => {
+    const registered: string[][] = [];
+    const retire = await registerLocalSessionRpcTarget({
+      sessionId: SESSION, credentialToken: OWNER, rpcCalls: false,
+      handleRequest: async () => ({}), cancelRequest: () => {},
+      readTrustedCaller: async () => { trusted.reads += 1; return trusted.birth; },
+      registerTranscriptSecrets: values => { registered.push([...values]); },
+    });
+    const send = (value: string) => registerLocalSessionTranscriptSecrets({ sessionId: SESSION, values: [value] });
+    try {
+      trusted.reads = 0;
+      await send('before the rest');
+      // The connection returns to the pool and its idle time starts.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // From here on the next thing the event loop does is run the timers that are due.
+      await new Promise(resolve => setImmediate(resolve));
+      // No timer or socket event runs here, as on a computer under load. Node closes after 5 s plus 1 s.
+      const busyUntil = performance.now() + 6_500;
+      while (performance.now() < busyUntil) { /* busy */ }
+      await send('after the rest');
+      expect(registered).toEqual([['before the rest'], ['after the rest']]);
+      expect(trusted.reads).toBe(1);
+    } finally { await retire(); }
+  }, 30_000);
+
   it('a host adopted by another daemon refuses this process; the call is served through the server instead', async () => {
     const live = await host();
     const remote = createHost();

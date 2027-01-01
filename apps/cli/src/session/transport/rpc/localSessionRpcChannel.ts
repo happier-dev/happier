@@ -49,7 +49,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
-import { createLocalSessionRpcAgent, LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS } from './localSessionRpcAgent';
+import { createLocalSessionRpcAgent } from './localSessionRpcAgent';
 
 /**
  * Same-machine Session RPC channel.
@@ -709,7 +709,9 @@ async function startIngress(): Promise<Ingress> {
       endpointPath: directory ? join(directory, ENDPOINT_SOCKET_NAME) : `\\\\.\\pipe\\happier-session-rpc-${randomBytes(16).toString('hex')}`,
       windowsPipePrefix: 'happier-session-rpc-',
     });
-    const server = createServer({ keepAliveTimeout: LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS });
+    // Only the caller closes an idle connection. If the host closed it too, a caller whose process
+    // was busy could send on a connection that is already gone and not know whether its call ran.
+    const server = createServer({ keepAliveTimeout: 0 });
     const current: Ingress = { server, endpoint, directory, targets: new Map(), sockets: new Set() };
     // Kernel-proven peer of each accepted connection (SO_PEERCRED / LOCAL_PEERPID+LOCAL_PEERCRED via
     // the shipped process-custody helper), observed once per connection before HTTP parsing starts.
