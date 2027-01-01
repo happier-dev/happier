@@ -781,7 +781,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 id: 'hidden', kind: 'blur', rect: { x: 0, y: 0, width: width / 2, height }, size: 's',
             } }] });
             const attachment = await feature.readSharedObservation('Browser', 'session_attachment')?.readImage(attempt.signal);
-            if (!attachment) throw new Error('Expected the Session attachment');
+            if (!attachment || 'status' in attachment) throw new Error('Expected the Session attachment');
             expect(attachment.mimeType).toBe('image/png');
             expect(await sharp(attachment.bytes).metadata()).toMatchObject({ width, height });
             const assertCovered = async (bytes: Uint8Array) => {
@@ -805,7 +805,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             const spoken = await feature.prepareSharedSpokenTurn('question', 'Happier Voice', attempt.signal);
             const spokenImage = spoken?.status === 'sent' ? spoken.result.images[0] : undefined;
             const typedImage = await feature.readSharedObservation('Browser')?.readImage(attempt.signal);
-            if (!spokenImage || !typedImage) throw new Error('Expected the covered Browser view for both Voice inputs');
+            if (!spokenImage || !typedImage || 'status' in typedImage) throw new Error('Expected the covered Browser view for both Voice inputs');
             for (const picture of [spokenImage, typedImage]) {
                 await connection.sendControl(controlFor(picture));
                 await assertCovered(picture.bytes);

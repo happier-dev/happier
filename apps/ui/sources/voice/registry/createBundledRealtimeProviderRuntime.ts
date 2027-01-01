@@ -48,7 +48,8 @@ import { isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePe
 import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { admitRealtimeVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
-import { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } from '@/voice/visual/sharedPictureUnavailable';
+import type { VoiceVisualObservationUnavailable } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { readSharedPictureUnavailableGuidance } from '@/voice/visual/sharedPictureUnavailable';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -1940,26 +1941,27 @@ export function createBundledRealtimeProviderRuntime(
       const observation = await binding.feature.then(feature => {
         if (!feature?.available || turn.signal.aborted) return null;
         return feature.prepareSharedSpokenTurn(randomUUID(), destination, turn.signal, undefined, reason);
-      }).catch(error => {
+      }).catch((error): VoiceVisualObservationUnavailable => {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.spokenObservation', logError: false });
-        return { status: 'refused', code: 'observation_unavailable' } as const;
+        return { status: 'refused', code: 'observation_unavailable' };
       });
       // Cancellation of this audio turn suppresses its response. A missing
       // picture leaves the ordinary audio response path available.
       const cancelled = () => turn.signal.aborted || visualConnection !== binding || connection.state() !== 'open';
       if (cancelled()) return true;
       if (!observation) return false;
-      const reportUnavailable = async (code: string): Promise<boolean> => {
+      const reportUnavailable = async (code: string, reason?: VoiceVisualObservationUnavailable['reason']): Promise<boolean> => {
         noteOnLiveCall(code);
         // Add context to the original question before its ordinary reply is requested.
-        for (const event of config.encodeContextUpdate(SHARED_PICTURE_UNAVAILABLE_GUIDANCE, 'turn')) {
+        for (const event of config.encodeContextUpdate(readSharedPictureUnavailableGuidance(reason), 'turn')) {
           if (cancelled()) return true;
           await connection.sendControl(event);
         }
         return cancelled();
       };
       if (observation.status === 'refused') {
-        return observation.code === 'tool_cancelled' ? false : await reportUnavailable(observation.code);
+        return observation.code === 'tool_cancelled' ? false
+          : await reportUnavailable(observation.code, observation.code === 'observation_unavailable' ? observation.reason : undefined);
       }
       const { source } = observation.result;
       if (source.signal.aborted) return false;

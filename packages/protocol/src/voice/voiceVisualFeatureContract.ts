@@ -218,14 +218,21 @@ export type VoiceMediaInput = Readonly<{
     /** Ephemeral parts. The transport encodes these separately from retained text. */
     parts: readonly (ImagePart | AudioPart | DescriptionPart)[];
 }>;
+export type VoiceVisualObservationUnavailable = Readonly<{
+    status: 'refused';
+    code: 'observation_unavailable';
+    reason?: 'sensitiveFieldsPresent';
+}>;
 export type VoiceVisualMediaSource = Readonly<{
     label: string;
     signal: AbortSignal;
-    readImage(signal: AbortSignal): Promise<ImagePart | null>;
+    readImage(signal: AbortSignal): Promise<ImagePart | VoiceVisualObservationUnavailable | null>;
     isCurrent?(): boolean;
 }>;
-type MediaRefusal = 'observation_unavailable' | 'audio_unavailable' | 'tool_cancelled';
-export type VoiceVisualMediaResult<Result> = Readonly<{ status: 'sent'; result: Result }> | Readonly<{ status: 'refused'; code: MediaRefusal }>;
+export type VoiceVisualMediaResult<Result> =
+    | Readonly<{ status: 'sent'; result: Result }>
+    | VoiceVisualObservationUnavailable
+    | Readonly<{ status: 'refused'; code: 'audio_unavailable' | 'tool_cancelled' }>;
 
 export type MountedVoiceVisualTurn = Readonly<{
     turnId: string;

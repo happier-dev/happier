@@ -665,7 +665,7 @@ export function createVoiceToolHandlers(
           selection: held.computer, captureId,
         });
         const image = source && await source.readImage(ctx.signal ?? source.signal);
-        if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
+        if (image && !('status' in image) && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
           ctx.attachImage(image, source.signal, source.isCurrent);
           return format(sentInput ? { ...result, result: { ...value, observation: receipt,
             check: 'Report whether the input was dispatched or a property was verified. If a picture is available, describe what it shows. Say what you could not confirm. A click alone does not confirm that the application saved.',

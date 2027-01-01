@@ -320,7 +320,13 @@ function readSharedBrowserObservation(
             });
             const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
                 adapterKind: view?.adapterKind ?? 'chromiumSidecar' });
-            if (signal.aborted || !isCurrent() || outcome.status !== 'captured') return null;
+            if (signal.aborted || !isCurrent()) return null;
+            if (outcome.status === 'unavailable') {
+                const { lifecycleState } = outcome.reason;
+                return lifecycleState === 'sensitiveFieldsPresent'
+                    ? { status: 'refused', code: 'observation_unavailable', reason: lifecycleState }
+                    : null;
+            }
             const { uri, ...size } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
             const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) } as const;

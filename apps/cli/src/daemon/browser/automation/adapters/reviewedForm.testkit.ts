@@ -102,14 +102,16 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
   opened = true;
   const contextCapture = { transport, resolvePageHandle: control.resolvePageHandle, getNavigationState: control.getNavigationState,
     subscribeCdpEvents: transport.subscribeCdpEvents };
+  const browserContext = createSnapshotCaptureTestRoutes(contextCapture);
   const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
-    adapter: control, contextCapture, browserContext: createSnapshotCaptureTestRoutes(contextCapture),
+    adapter: control, contextCapture, browserContext,
   }) });
   const readGeneration = () => control.getNavigationState(view)?.navigationGeneration ?? 0;
   const timeline: unknown[] = [];
   return {
     ...view,
     adapter,
+    browserContext,
     readGeneration,
     timeline,
     /** Delay an acknowledgement from the page while keeping the real CDP client and Machine running. */

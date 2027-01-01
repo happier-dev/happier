@@ -27,7 +27,8 @@ import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
-import { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } from '@/voice/visual/sharedPictureUnavailable';
+import type { VoiceVisualObservationUnavailable } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { readSharedPictureUnavailableGuidance } from '@/voice/visual/sharedPictureUnavailable';
 import { readRefusedVoiceRunEnd } from './voiceRunStopReconciliation';
 
 export function createVoiceTurnStreaming(args: Readonly<{
@@ -82,17 +83,17 @@ export function createVoiceTurnStreaming(args: Readonly<{
     ): Promise<Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }>> => {
         let lastHandle: VoiceAgentHandle | null = null;
         let preparedPendingContext: readonly string[] | null = null;
-        let pictureUnavailableOnReplacement = false;
+        let pictureGuidanceOnReplacement: string | undefined;
         let turnAccepted = false;
         const onUserTranscriptAccepted = () => {
             turnAccepted = true;
             return options?.onUserTranscriptAccepted?.();
         };
         let preparedAttemptContext: readonly string[] = [];
-        const preparePayloadText = async (handle: VoiceAgentHandle, pictureUnavailable: boolean): Promise<string> => {
+        const preparePayloadText = async (handle: VoiceAgentHandle, pictureGuidance?: string): Promise<string> => {
             const buildPayloadText = (pendingContext: readonly string[]) => buildVoiceAgentTurnPayload({
-                sessionId, voiceAgentId: handle.voiceAgentId, userText, pendingContext: pictureUnavailable
-                    ? [...pendingContext, SHARED_PICTURE_UNAVAILABLE_GUIDANCE]
+                sessionId, voiceAgentId: handle.voiceAgentId, userText, pendingContext: pictureGuidance
+                    ? [...pendingContext, pictureGuidance]
                     : pendingContext,
             }).payloadText;
             if (preparedPendingContext !== null) return buildPayloadText(preparedPendingContext);
@@ -171,14 +172,17 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 : null;
             const prepared = destination && options?.signal && feature?.available
                 ? await feature.prepareSharedSpokenTurn(randomUUID(), destination, options.signal, true)
-                    .catch(() => ({ status: 'refused', code: 'observation_unavailable' } as const))
+                    .catch((): VoiceVisualObservationUnavailable => ({ status: 'refused', code: 'observation_unavailable' }))
                 : null;
             const picture = prepared?.status === 'sent' ? prepared.result : undefined;
-            const pictureUnavailable = firstDispatch
+            const pictureGuidance = firstDispatch
                 ? prepared?.status === 'refused' && prepared.code === 'observation_unavailable'
-                : pictureUnavailableOnReplacement;
-            if (firstDispatch) pictureUnavailableOnReplacement = pictureUnavailable || picture !== undefined;
-            const nextUserText = await preparePayloadText(handle, pictureUnavailable);
+                    ? readSharedPictureUnavailableGuidance(prepared.reason) : undefined
+                : pictureGuidanceOnReplacement;
+            if (firstDispatch) {
+                pictureGuidanceOnReplacement = picture ? readSharedPictureUnavailableGuidance() : pictureGuidance;
+            }
+            const nextUserText = await preparePayloadText(handle, pictureGuidance);
             const submittedUserLocalId = options?.userTranscript?.localId;
             const transcriptBaseline = submittedUserLocalId
                 ? captureAssistantTextMessageBaseline(handle.rpcSessionId)

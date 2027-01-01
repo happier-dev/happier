@@ -1,5 +1,7 @@
 import { browserViewContextId } from '@happier-dev/protocol/browser/view/key';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveBrowserContextPrivacyDenial } from '@happier-dev/protocol/browser/context/privacy';
 import type { BrowserContextAttachmentV1, BrowserContextItemV1, BrowserContextSnapshotV1 } from '@happier-dev/protocol/browser/context/v1';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserExistingProfile } from '../control/types';
@@ -178,7 +180,13 @@ function mapCaptureResult(
     });
   }
   if (result.status === 'unavailable' && options?.requireCapture) {
-    return disabled(result.item.disabledReason ?? 'browser_context_capture_failed');
+    const refusal = disabled(result.item.disabledReason ?? 'browser_context_capture_failed');
+    if (result.item.lifecycleState === 'sensitiveFieldsPresent') {
+      const privacy = resolveBrowserContextPrivacyDenial(result.item.lifecycleState)!;
+      const cause = projectActionFailureCauseV1({ code: privacy.reasonCode }, 'browser.context.captureScreenshot', { allowUnknownErrorCode: true });
+      throw Object.assign(new RpcError(refusal.error, refusal.errorCode, cause), refusal);
+    }
+    return refusal;
   }
   if (options?.record?.(result.item, result.status === 'captured' ? result.profileId : undefined) === false) {
     return disabled('browser_context_capture_failed');

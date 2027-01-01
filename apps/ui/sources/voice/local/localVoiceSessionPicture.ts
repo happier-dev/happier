@@ -53,7 +53,7 @@ export function prepareLocalVoiceSessionPicture(address: SessionAddress, signal?
         try {
             const image = await observation.readImage(lifetime.signal).catch(() => null);
             if (!isInCall()) return null;
-            if (!image || !isCurrent()) {
+            if (!image || 'status' in image || !isCurrent()) {
                 Modal.alert(t('hunkReview.imageUnreadable'));
                 return null;
             }

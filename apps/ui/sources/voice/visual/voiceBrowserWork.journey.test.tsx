@@ -77,7 +77,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
     storage.setState({ profileScope: scope });
-    const page = await createReviewedFormPage();
+    const snapshotFields: NonNullable<Parameters<typeof createReviewedFormPage>[0]> = [];
+    const page = await createReviewedFormPage(snapshotFields);
     document.body.innerHTML = DRAFT;
     const sent: string[] = [];
     const site = { respond: () => {}, yields: true };
@@ -237,7 +238,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     const tool = async (toolName: string, args: unknown): Promise<Record<string, any>> => // Untyped tool-result JSON.
         (await tools([{ t: toolName, args }]))[0]!;
     return {
-        page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
+        page, snapshotFields, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, tools, said, heard, announcements, announcementSignals,
         modelDelivery: () => delivery,
         /** What the call says in these words after the last tool call, instead of a reply the model writes. */
         asksAloud: () => asksAloud,
@@ -402,6 +403,71 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it('tells Voice when a protected field blocks a shared Browser picture', async () => {
+        const { DaemonBrowserContextDispatchRequestV1Schema, DaemonBrowserContextDispatchResponseV1Schema } =
+            await import('@happier-dev/protocol/browser/context/v1');
+        const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const { createManagedChromiumBrowserAnnotationCaptureProvider } =
+            await import('@/sync/domains/browser/context/managedChromiumAnnotationProvider');
+        const { DaemonVoiceAgentClient } = await import('../agent/daemonVoiceAgentClient');
+        const { createVoiceTurnStreaming } = await import('../runtime/execution/voiceTurnStreaming');
+        const { SHARED_PICTURE_UNAVAILABLE_GUIDANCE } = await import('./sharedPictureUnavailable');
+        const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async ({ payload }) => {
+            const request = DaemonBrowserContextDispatchRequestV1Schema.parse(payload);
+            const result = await draft.page.browserContext.dispatch(request.actionId, request.input);
+            return DaemonBrowserContextDispatchResponseV1Schema.parse({ protocolVersion: 1, result });
+        });
+        onTestFinished(() => rpc.mockRestore());
+        const client = new DaemonVoiceAgentClient(draft.scope);
+        const pictures: string[] = [];
+        vi.spyOn(client, 'sendTurn').mockImplementation(async ({ userText, picture }) => {
+            expect(picture).toBeUndefined();
+            pictures.push(userText);
+            return { assistantText: 'Reply.' };
+        });
+        vi.spyOn(client, 'startTurnStream').mockImplementation(async ({ userText, images }) => {
+            expect(images).toBeUndefined();
+            pictures.push(userText);
+            return { streamId: 'reply' };
+        });
+        vi.spyOn(client, 'readTurnStream').mockResolvedValue({
+            streamId: 'reply', nextCursor: 1, done: true, events: [{ t: 'done', assistantText: 'Reply.' }],
+        });
+        const { sendTurn } = createVoiceTurnStreaming({
+            getVoiceAgentHandle: async () => ({
+                accountLifetime: { scope: draft.scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                backend: 'daemon', voiceAgentId: 'voice', rpcSessionId: 'voice-session',
+                agentBackendId: null, metadataSessionId: null, transcriptEpoch: 0, voiceImageDestination: 'Voice', client,
+            }),
+            interruptActiveTurn() {}, resetCachedHandle() {},
+            trackActiveTurn: (_, task) => task(undefined),
+            voiceAttemptExplicitContextBySessionId: new Map(),
+            deferredTargetSessionContextBySessionId: new Map(),
+            latestAutomaticUiContextBySessionId: new Map(),
+            voiceAgentTurnAbortControllerBySessionId: new Map(),
+        });
+        expect(draft.shareAgain('see')).toBe(true);
+        draft.snapshotFields.push({ type: 'password', value: 'filled' });
+        const cdpMethods: string[] = [];
+        draft.page.beforeReply(method => { cdpMethods.push(method); return undefined; });
+        const provider = createManagedChromiumBrowserAnnotationCaptureProvider({ machineId: draft.machineId, serverId: draft.scope.serverId });
+        const outcome = await provider.captureViewport({ browserSessionId: draft.page.browserSessionId, viewId: draft.page.viewId,
+            navigationGeneration: draft.page.readGeneration(), adapterKind: 'chromiumSidecar', capturedAtMs: 1 });
+        expect.soft(outcome).toMatchObject({
+            status: 'unavailable', reason: { lifecycleState: 'sensitiveFieldsPresent', reasonCode: 'browser_context_sensitive_fields_present' },
+        });
+        const ask = () => sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'What do you see on this page?', { includeSharedPicture: true });
+        await ask();
+        expect.soft(cdpMethods).toContain('DOMSnapshot.captureSnapshot');
+        expect.soft(cdpMethods).not.toContain('Page.captureScreenshot');
+        expect.soft(pictures[0]).toContain(
+            'This page holds a filled-in password or other protected field, so no picture of it is taken. If the current question needs the picture, tell the person exactly that, and that you can look again once the field is empty or another page is open. Do not describe the page from earlier pictures. This only applies to this turn.',
+        );
+        draft.snapshotFields.length = 0;
+        await ask();
+        expect(pictures[1]).toContain(SHARED_PICTURE_UNAVAILABLE_GUIDANCE);
+    });
+
     it('marks the Browser picture sent to Voice', async () => {
         const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
@@ -515,8 +581,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await act(async () => draft.shows({ title: 'Updated on the same page' }));
         expect(shared.findByTestId('browser-annotator-picture')).toBeTruthy();
         const attachment = await draft.feature.readSharedObservation('Shared tab', 'session_attachment')?.readImage(signal);
-        expect(attachment?.bytes).toEqual(pixels);
-        expect(attachment?.captureId).toBeUndefined();
+        if (!attachment || 'status' in attachment) throw new Error('Expected the Session attachment');
+        expect(attachment.bytes).toEqual(pixels);
+        expect(attachment.captureId).toBeUndefined();
         await shared.pressByTestIdAsync('annotator-undo');
         expect(stage()).toBeNull();
         expect(await draw(first)).toMatchObject({ ok: false });
