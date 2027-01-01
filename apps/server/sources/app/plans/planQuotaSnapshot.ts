@@ -94,10 +94,10 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const sources = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, now);
     const personalAllowance = findHomeComputerSource(sources, null)?.allowance ?? { kind: 'disabled' };
     const personalWallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null }, personalAllowance, now);
-    const seatHours = teamId === null ? undefined : findHomeComputerSource(sources, teamId);
-    const availableIncluded = seatHours
-        ? (await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId }, seatHours.allowance, now)).availableIncluded
-        : personalWallet.availableIncluded;
+    const planAllowance = teamId === null ? personalAllowance : findHomeComputerSource(sources, teamId)?.allowance;
+    const availableIncluded = teamId === null ? personalWallet.availableIncluded
+        : planAllowance ? (await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId }, planAllowance, now)).availableIncluded
+        : 0;
     const included = Number.isFinite(availableIncluded) ? Math.max(0, availableIncluded) : null;
     const vault = await tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
         select: { dayKey: true, vaultBytes: true, measuredMask: true } });
@@ -120,7 +120,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             // The included row follows the plan's seat; added hours are the Account's own prepaid hours.
             sandboxAvailableMillicredits: included === null ? null : included + Math.max(0, personalWallet.availablePurchased),
             // An exhausted allowance is a zero balance. Where the source grants none, omit an empty balance.
-            ...(included !== 0 || (seatHours?.allowance ?? personalAllowance).kind !== 'disabled'
+            ...(included !== 0 || (planAllowance && planAllowance.kind !== 'disabled')
                 ? { sandboxIncludedMillicredits: included } : {}),
             sandboxPurchasedMillicredits: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: input.accountId }, now),
             // Daily estimates have no generation. The retirement day can include the prior repository.
