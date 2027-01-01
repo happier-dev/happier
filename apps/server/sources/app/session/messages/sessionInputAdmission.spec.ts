@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readSessionMachineDriveRefusalInTx, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
 import type { Tx } from "@/storage/inTx";
-import { projectSessionAccessCapabilitiesV1, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, SessionInputAdmissionReceiptV1Schema } from "@happier-dev/protocol";
+import { projectSessionAccessCapabilitiesV1, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from "@happier-dev/protocol";
 import { UpdateBodySchema } from "@happier-dev/protocol/updates";
 import { buildSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, projectSessionInputAdmissionReceipt,
     readStoredCommittedSessionInputMachineTarget } from "./sessionInputAdmission";
@@ -116,7 +116,7 @@ describe("Session input admission constraints", () => {
     });
     it('keeps spawn-first proof on native Pending delivery and sends stable attribution to shared transcript readers', () => {
         const attribution = { v: 1 as const, issuer: 'authenticatedMachine' as const, admittedTarget };
-        const inputAdmissionReceipt = { ...attribution, sessionSpawnFirstInput: true };
+        const inputAdmissionReceipt = { ...attribution, sessionSpawnFirstInput: true } satisfies SessionInputAdmissionReceiptV1;
         const message = { id: 'initial', seq: 1, localId: 'initial', messageRole: 'user' as const,
             content: { t: 'encrypted' as const, c: 'opaque-input' },
             createdAt: new Date(1), updatedAt: new Date(1), inputAdmissionReceipt };
