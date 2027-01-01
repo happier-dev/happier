@@ -393,9 +393,11 @@ async function resolveVoiceConversationDefaultBindings(params: Readonly<{
                 code: 'connected_account_purpose_catalog_unavailable',
             });
         }
-        return resolveAgentConnectedServicesDefaultBindings({
+        // The strict start takes the bindings alone; who chose them is for display.
+        const { v, bindingsByServiceId } = resolveAgentConnectedServicesDefaultBindings({
             purposeBindings: catalog.record.value, consumer: agent.identity,
             declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts, 'local') });
+        return { v, bindingsByServiceId };
     } finally {
         account.dispose();
     }
