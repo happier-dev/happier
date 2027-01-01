@@ -2151,7 +2151,7 @@ export async function sendSessionMessage(
     && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined || interSessionSteer);
   if (params.requestedAction?.kind === 'steer_now' && (
     (receiverControlled && !interSessionSteer)
-    || (executionRunRecipient === undefined && !params.recovery
+    || (executionRunRecipient === undefined && !params.recovery && !interSessionSteer
       && sessionTarget.rawSession.active === true && isActiveLatestTurnStatus(sessionTarget.rawSession.latestTurnStatus)
       && readRecord(readSessionAgentState(sessionTarget)?.capabilities).inFlightSteerSupported === false)
   )) {
