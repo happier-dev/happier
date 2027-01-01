@@ -6,7 +6,7 @@ import { useSessionListMountedHomeIds, useSessionListSelectionState } from '@/ho
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { listServerProfileScopeIds } from '@/sync/domains/server/selection/serverSelectionProfileScopeIds';
-import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBindingState } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSetting, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -126,6 +126,7 @@ export type SessionListViewFilterController = Readonly<{
     retentionScopeKey: string;
     /** The bound viewer Account for each Home in this view's scope. */
     viewerAccountIdByServerId?: ReadonlyMap<string, string>;
+    homeCredentialStates?: ReadonlyMap<string, ServerCredentialAccountScopeBindingState>;
     fixedHomeServerIds?: ReadonlySet<string>;
     fixedAudienceKeys?: ReadonlySet<string>;
     fixedShow?: SessionListViewFilters['show'][number];
@@ -185,7 +186,10 @@ export function useSessionListViewFilterController(
         ? [viewContext.team.serverId]
         : authoritativeHomeServerIds,
     [authoritativeHomeServerIds, viewContext]);
-    const accountScopeResolutions = useServerCredentialAccountScopeResolutions(credentialServerIds);
+    const homeCredentialStates = useServerCredentialAccountScopeStates(credentialServerIds);
+    const accountScopeResolutions = React.useMemo(() => new Map(
+        [...homeCredentialStates].map(([serverId, state]) => [serverId, state.resolution] as const),
+    ), [homeCredentialStates]);
     const viewerAccountIdByServerId = React.useMemo(() => new Map([...accountScopeResolutions].flatMap(([serverId, resolution]) =>
         resolution.kind === 'bound' ? [[serverId, resolution.scope.accountId] as const] : [])), [accountScopeResolutions]);
     const presented = useLayoutPresentationActive();
@@ -428,6 +432,7 @@ export function useSessionListViewFilterController(
         viewContext,
         viewContextKey: context.contextKey,
         retentionScopeKey,
+        homeCredentialStates,
         viewerAccountIdByServerId,
         fixedHomeServerIds,
         fixedAudienceKeys,
@@ -462,6 +467,7 @@ export function useSessionListViewFilterController(
         displayFilters,
         spaceMembership,
         retentionScopeKey,
+        homeCredentialStates,
         viewerAccountIdByServerId,
         setIncludeInactive,
         setSource,

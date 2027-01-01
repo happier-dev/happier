@@ -49,6 +49,26 @@ export type SessionListProjectHeaderViewModelState = Readonly<{
     groupProjectByGroupKey: ReadonlyMap<string, QualifiedProjectKeyV1>;
 }>;
 
+/** Apply Account-bound names outside the shared structural cache. Keep the existing header layout and actions. */
+export function applyAddressedSessionListProjectHeaderTitles(
+    state: SessionListProjectHeaderViewModelState,
+    displays: ReadonlyMap<string, ProjectGroupDisplay>,
+): SessionListProjectHeaderViewModelState {
+    if (displays.size === 0) return state;
+    let headers = state.projectHeaderViewModelByGroupKey;
+    const resolveProjectKey = createProjectGroupIdentityKeyResolver();
+    for (const [groupKey, project] of state.groupProjectByGroupKey) {
+        const display = displays.get(resolveProjectKey(project));
+        const header = headers.get(groupKey);
+        if (!header || !display?.title
+            || (header.displayTitle === display.title && header.hasCustomLabel === display.hasCustomLabel)) continue;
+        if (headers === state.projectHeaderViewModelByGroupKey) headers = new Map(headers);
+        headers.set(groupKey, { ...header, displayTitle: display.title, hasCustomLabel: display.hasCustomLabel });
+    }
+    return headers === state.projectHeaderViewModelByGroupKey ? state
+        : { ...state, projectHeaderViewModelByGroupKey: headers };
+}
+
 const EMPTY_SESSION_LIST_PROJECT_HEADER_VIEW_MODEL_STATE: SessionListProjectHeaderViewModelState = {
     projectHeaderViewModelByGroupKey: new Map<string, SessionListProjectHeaderViewModel>(),
     scopeHintByLegacyWorkspaceKey: new Map<string, WorkspaceScopeBase>(),

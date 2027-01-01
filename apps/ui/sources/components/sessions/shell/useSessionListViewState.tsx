@@ -1258,6 +1258,9 @@ export function useSessionListViewStateFromPaneState(
     const renderModels = useSessionListRenderModels({
         workspaceColorsByServerId: organizationListViewState.workspaceColorsByServerId,
         projectOrganizations,
+        projectHomeCredentialStates: projectGroupingActive && filterController.viewContext.kind === 'global'
+            ? filterController.homeCredentialStates : undefined,
+        activeProjectScope: draftScope,
         paneState: renderPaneState,
         collapsedGroupKeys: normalizedShellState.collapsedGroupKeys,
         workspaceLabels: normalizedShellState.workspaceLabels,

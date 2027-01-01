@@ -28,7 +28,7 @@ const SESSION_LIST_ROW_HEIGHT_DEFAULT = HAPPIER_COLLECTION_ROW_METRICS.height.de
 import { applySessionOrganizationLegacyTestSettings, buildSessionOrganizationSnapshotFromLegacyTestSettings } from './sessionOrganizationProjectionTestFixture';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { CollectionSpacesV1Schema, type CollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -60,6 +60,7 @@ let pendingSessionPage: Promise<void> | null = null;
 let folderSnapshot: ReturnType<typeof buildSessionOrganizationSnapshotFromLegacyTestSettings> | undefined;
 let answerLatestMessages: ((ids: string[]) => Response) | null = null;
 let answerPreviewSessionSnapshots: ((ids: string[]) => Response) | null = null;
+const projectRowsListPath = PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list';
 const request: typeof home.request = async (url, init) => {
     const parsed = new URL(String(url));
     if (parsed.pathname === '/v2/sessions') await pendingSessionPage;
@@ -71,6 +72,7 @@ const request: typeof home.request = async (url, init) => {
     if (parsed.pathname === '/v2/session-organization') return Response.json({
         snapshot: folderSnapshot ?? buildSessionOrganizationSnapshotFromLegacyTestSettings({ serverId: 'srv_server_a', pinnedSessionKeysV1, sessionTagsV1 }),
     });
+    if (parsed.pathname === projectRowsListPath) return home.request(url, init);
     return createEmptyAccountBootstrapHttpResponse(`${parsed.pathname}${parsed.search}`, init) ?? home.request(url, init);
 };
 // The index's folder barrel reaches production storage/transport owners. Install
@@ -608,6 +610,7 @@ describe('SessionsList (native virtualization)', () => {
         }
         connection = await restoreServerAccountForTest({
             serverUrl: 'https://server-a.example.test', serverIdentityId: 'srv_server_a', accountId: 'account-a', request,
+            additionalRequestOrigins: ['https://server-b.example.test'],
         });
         await waitForHomeGovernance(() => {
             const state = realStorage.getState();
@@ -2921,6 +2924,108 @@ describe('SessionsList (native virtualization)', () => {
         const screen = await renderSessionsList();
         expect(screen.findAllByType(SessionItem).filter(item => item.props.session?.id === 'sess_a')).toHaveLength(1);
         expect(findSessionItem(screen, 'sess_a')?.props.rowViewModel.secondaryLineMode).toBe('status');
+    });
+
+    it('holds one scoped census for each foreign Project Home shown in My work', async () => {
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const pendingB = createDeferred<void>();
+        const serverA = 'srv_server_a';
+        const serverB = 'srv_server_b';
+        const scopeA = { serverId: serverA, accountId: 'account-a' };
+        const scopeB = { serverId: serverB, accountId: 'account-b' };
+        const makeRef = (serverId: string, label: string, folder: string) => ({
+            id: 'same-project', serverId, machineId: 'same-machine', rootPath: '/repo/' + folder,
+            label, createdAtMs: 1, lastOpenedAtMs: null,
+        });
+        const amber = makeRef(serverA, 'Amber Project', 'amber');
+        const cobalt = makeRef(serverB, 'Cobalt Project', 'cobalt');
+        const reads = () => home.requestsFor(projectRowsListPath).map(request => request.serverUrl);
+        const homeAUrl = 'https://server-a.example.test';
+        const homeBUrl = 'https://server-b.example.test';
+        home.answer(serverA, 'POST ' + projectRowsListPath, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [amber] }) });
+        home.answer(serverB, 'POST ' + projectRowsListPath, {
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [cobalt] }),
+            respondAfter: pendingB.promise,
+        });
+        realStorage.setState({ profileScope: scopeA });
+        applyProjectAccountRowsFixture(realStorage, { workspaceRefs: [amber] });
+        const bothHeaders = [amber, cobalt].map(ref => {
+            const project = projectWorkspaceRefV1(ref);
+            return {
+                type: 'header' as const, headerKind: 'project' as const, title: ref.rootPath.split('/').at(-1)!,
+                groupKey: projectGroupIdentityKey(project), projectKey: project,
+                workspaceScopeHint: { serverId: ref.serverId, machineId: ref.machineId, rootPath: ref.rootPath },
+                serverId: ref.serverId,
+            };
+        });
+        mockVisibleSessionListViewData = bothHeaders;
+        mockAllowedServerIds = [serverA, serverB];
+        await publishHomeSelectionFixture();
+        const hidden = { ownerKey: 'pane', visible: false, dataActive: false, interactive: false } as const;
+        const screen = await renderSessionsList({ surfaceOwnership: hidden });
+        const titles = () => screen.findAllByType(ProjectGroupHeader).map(row => row.props.displayTitle).sort();
+        try {
+            expect(reads()).toEqual([]);
+            mockVisibleSessionListViewData = bothHeaders.slice(0, 1);
+            mockAllowedServerIds = [serverA];
+            await publishHomeSelectionFixture();
+            await screen.update(<SessionsList />);
+            await waitForHomeGovernance(() => expect(titles()).toEqual(['Amber Project']));
+            expect(reads()).toEqual([]);
+
+            await act(async () => {
+                mockAllowedServerIds = [serverA, serverB];
+                mockVisibleSessionListViewData = bothHeaders;
+                await publishHomeSelectionFixture();
+            });
+            await screen.update(<SessionsList />);
+            await waitForHomeGovernance(() => expect(reads()).toEqual([homeBUrl]));
+            expect(titles()).toEqual(['Amber Project', 'cobalt']);
+            await act(async () => { pendingB.resolve(); });
+            await waitForHomeGovernance(() => expect(titles()).toEqual(['Amber Project', 'Cobalt Project']));
+
+            await act(async () => {
+                virtualizedListState.current?.props?.onViewableItemsChanged?.({ changed: [], viewableItems: [] });
+                mockAllowedServerIds = [serverA];
+                mockVisibleSessionListViewData = bothHeaders.slice(0, 1);
+                await publishHomeSelectionFixture();
+            });
+            await screen.update(<SessionsList />);
+            await waitForHomeGovernance(() => expect(titles()).toEqual(['Amber Project']));
+            await act(async () => {
+                mockAllowedServerIds = [serverA, serverB];
+                mockVisibleSessionListViewData = bothHeaders;
+                await publishHomeSelectionFixture();
+            });
+            await screen.update(<SessionsList />);
+            await waitForHomeGovernance(() => expect(titles()).toEqual(['Amber Project', 'Cobalt Project']));
+            expect(reads()).toEqual([homeBUrl]);
+
+            await act(async () => {
+                await setActiveServerId(serverB, { scope: 'device' });
+                await switchConnectionToActiveServer();
+                await publishHomeSelectionFixture();
+            });
+            await waitForHomeGovernance(() => expect(realStorage.getState().profileScope).toEqual(scopeB));
+            await waitForHomeGovernance(() => expect(titles()).toEqual(['Amber Project', 'Cobalt Project']));
+            // The product's normal active-Home Sync can read B after switching.
+            await waitForHomeGovernance(() => expect(reads().filter(url => url === homeAUrl)).toEqual([homeAUrl]));
+            const readsBeforeSignOut = reads();
+
+            await act(async () => {
+                expect(await TokenStorage.removeCredentialsForServerUrl(homeAUrl, { serverId: serverA })).toBe(true);
+            });
+            await waitForHomeGovernance(() => expect(titles()).not.toContain('Amber Project'));
+            expect(titles()).toContain('Cobalt Project');
+            expect(reads().filter(url => url === homeAUrl)).toEqual(readsBeforeSignOut.filter(url => url === homeAUrl));
+        } finally {
+            pendingB.resolve();
+            await screen.unmount();
+        }
     });
 
     it('shows an Open project action for project headers with a resolvable WorkspaceRef', async () => {

@@ -21,7 +21,9 @@ import {
 
 import { filterCollapsedSessionListItems } from './filterCollapsedSessionListItems';
 import { useSessionListGroupMachineFacts } from './useSessionListGroupMachineFacts';
-import { buildSessionListProjectHeaderViewModels, type SessionListProjectHeaderViewModel } from './sessionListProjectHeaderViewModels';
+import { applyAddressedSessionListProjectHeaderTitles, buildSessionListProjectHeaderViewModels, type SessionListProjectHeaderViewModel } from './sessionListProjectHeaderViewModels';
+import { useSessionListProjectHeaderCensuses } from './useSessionListProjectHeaderCensuses';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildSessionListReachabilitySummary,
     createSessionListReachabilitySummaryCache,
@@ -57,7 +59,7 @@ import {
     resolveSessionListRowStoreSubscriptionItemsWithUncachedRows,
 } from './row/sessionListVisibleRowStoreScopes';
 import { sessionTagKey } from './sessionTagUtils';
-import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { ServerCredentialAccountScopeBinding, ServerCredentialAccountScopeBindingState } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
 import { normalizeSessionListActiveColorMode } from './row/sessionRowTitleColorRole';
@@ -315,6 +317,8 @@ export function useSessionListRenderModels(input: Readonly<{
     legacyWorkspaceLabelDisplayStatesByKey?: SessionOrganizationListViewState['labelDisplayStatesByKey'];
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
     projectOrganizations?: readonly ProjectOrganizationRow[];
+    projectHomeCredentialStates?: ReadonlyMap<string, ServerCredentialAccountScopeBindingState>;
+    activeProjectScope?: ServerAccountScope | null;
     workspacePathDisplayModeV1?: WorkspacePathDisplayModeV1 | null;
     pinnedKeySet: ReadonlySet<string>;
     sessionTags: Readonly<Record<string, string[]>>;
@@ -411,6 +415,9 @@ export function useSessionListRenderModels(input: Readonly<{
         });
     }, [input.headerFilters, input.searchOtherMatches, input.paneState.visibleSessionListIndex, selectionScopeListItems, visibleListItems]);
     const listItems = (filteredListItems ?? EMPTY_LIST_ITEMS) as Array<SessionListIndexItem>;
+    const addressedProjectDisplays = useSessionListProjectHeaderCensuses(
+        listItems, input.projectHomeCredentialStates, input.activeProjectScope, input.workspaceRefsServerId,
+    );
     const audienceAddresses = React.useMemo(() => selectionScopeListItems.flatMap((item) => {
         if (item.type !== 'session') return [];
         const address = normalizeSessionAddress(item.serverId, item.sessionId);
@@ -608,9 +615,13 @@ export function useSessionListRenderModels(input: Readonly<{
         input.workspaceRefsServerId, input.workspaceColorsByServerId, input.legacyWorkspaceLabelDisplayStatesByKey, normalizedShellState.workspaceLabels, listItems,
         normalizedShellState.workspaceRefs, reachabilityRenderablesByKey, flatMachineServerId, machinesByServerId]);
     const { sessionReachabilitySummary, projectHeaderViewModelState: baseProjectHeaderState } = useMachineDisplayById(selectMachinePresentation);
-    const projectHeaderViewModelState = useSessionListGroupMachineFacts({ listItems,
+    const machineProjectHeaderState = useSessionListGroupMachineFacts({ listItems,
         headerState: baseProjectHeaderState,
         machinesById: input.machineDisplayById, active: input.rowSubscriptionKeys?.size !== 0 });
+    const projectHeaderViewModelState = React.useMemo(
+        () => applyAddressedSessionListProjectHeaderTitles(machineProjectHeaderState, addressedProjectDisplays),
+        [machineProjectHeaderState, addressedProjectDisplays],
+    );
 
     const deferredRowViewModels = React.useMemo<ReadonlyArray<SessionListRowViewModel | null>>(
         () => (deriveRowViewModels
