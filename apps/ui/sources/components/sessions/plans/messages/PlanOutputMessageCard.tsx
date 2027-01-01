@@ -250,7 +250,7 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
     React.useEffect(() => {
         if (!retained || !mayReadRetainedSource || !presented || sourceChecked) return;
         const reading = new AbortController();
-        const tellCard = (kind: NonNullable<typeof sourceChecked>) => {
+        const tellCard = (kind: NonNullable<typeof openedSource>['kind']) => {
             if (!reading.signal.aborted && (!binding || binding.isCurrent())) recordSource(kind);
         };
         void readNewestRunPlan(sessionId, retained.runRef.runId, { serverId, scope: binding?.scope, signal: reading.signal }).then(
