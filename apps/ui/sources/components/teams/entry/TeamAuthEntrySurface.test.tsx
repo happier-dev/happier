@@ -414,6 +414,34 @@ describe('TeamAuthEntrySurface', () => {
         expect(unique.map((card) => card.primary === true)).toEqual([true, false, false, false, false, false]);
     });
 
+    it('offers a signed-in member each certificate journey once, each under its own words', async () => {
+        entryScope = 'team';
+        const certificate = (action: string, mode: string) => ({
+            kind: 'authenticate', methodId: 'mtls', action, mode, origin: 'home', presentation: { displayName: 'Certificate' },
+        });
+        const actions = [certificate('login', 'keyless'), certificate('connect', 'either'),
+            certificate('provision', 'keyed'), certificate('provision', 'keyless')];
+        authorityFetch.mockImplementation(async () => readyResponse('team', undefined, undefined, 'Acme Home', actions));
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                teamId="team-1"
+                target={target}
+                accountScope={{ serverId: homeId, accountId: 'account-1' }}
+                onContinue={() => {}}
+                onSelectAction={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-ready');
+        const cards = screen.findAll(({ props }) => typeof props.title === 'string'
+            && String(props.testID).startsWith('team-auth-entry-action:'))
+            .map(({ props }) => `${props.testID} ${props.title}`);
+        expect([...new Set(cards)]).toEqual([
+            `team-auth-entry-action:mtls:login ${t('welcome.signInWithCertificate')}`,
+            `team-auth-entry-action:mtls:connect ${t('settingsAccount.certificateReviewConnectTitle')}`,
+            `team-auth-entry-action:mtls:provision ${t('welcome.continueWithCertificate')}`,
+        ]);
+    });
+
     it('renders the provider icon hint the Home projected for a Team action', async () => {
         // The Home already sends a bounded icon hint with every Team-origin
         // provider action. Dropping it made every Team provider render the same

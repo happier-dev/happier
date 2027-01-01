@@ -94,7 +94,9 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         const certificate = input.certificate;
         return {
             slug: enrollment ? 'mtls-provision' : 'mtls',
-            title: enrollment ? t('welcome.continueWithCertificate') : t('welcome.signInWithCertificate'),
+            title: enrollment ? t('welcome.continueWithCertificate')
+                : execution.action === 'connect' ? t('settingsAccount.certificateReviewConnectTitle')
+                    : t('welcome.signInWithCertificate'),
             description: certificate
                 ? t('welcome.boundCertificateDescription', { certificate: certificate.label.trim() || t('homesJourneys.certificate.unnamed') })
                 : t('welcome.certificateDescription'),

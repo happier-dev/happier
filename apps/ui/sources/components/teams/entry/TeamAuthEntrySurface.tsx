@@ -827,15 +827,16 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             : null;
         const switchAccountOffered = !meetingSignInRule && projection.state === 'admission_required'
             && projection.actions.some((action) => action.kind === 'switch_account');
+        const offeredActions = omitRepeatedCertificateSignUp<AuthEntryActionV1>(projection.actions, (action) => (
+            action.kind === 'authenticate' && action.origin === 'home'
+                ? { methodId: action.methodId, actionId: action.action, mode: action.mode } : null));
         const entryActions = invitationProjection
-            ? leadWithHomeSignUp(omitRepeatedCertificateSignUp<AuthEntryActionV1>(projection.actions, (action) => (
-                action.kind === 'authenticate' && action.origin === 'home'
-                    ? { methodId: action.methodId, actionId: action.action, mode: action.mode } : null)))
+            ? leadWithHomeSignUp(offeredActions)
             : meetingSignInRule
                 // Creating an Account would not meet this member's rule; only the accepted sign-ins remain.
-                ? projection.actions.filter((action) => action.kind !== 'switch_account'
+                ? offeredActions.filter((action) => action.kind !== 'switch_account'
                     && !(action.kind === 'authenticate' && action.action === 'provision'))
-                : projection.actions;
+                : offeredActions;
         const requiredSignIns = meetingSignInRule ? teamAcceptedSignInNames(entryActions.flatMap((action): readonly TeamSignInNameSource[] =>
             action.kind !== 'authenticate' && action.kind !== 'provider_unavailable' ? []
                 : action.origin === 'team' ? [{ kind: 'team_connection' }]
