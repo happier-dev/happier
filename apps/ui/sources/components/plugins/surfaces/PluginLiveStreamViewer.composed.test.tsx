@@ -17,9 +17,21 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 800, height: 600 }) });
 });
 
-// Select the actual native renderer and stand in only for the native WebView bridge.
+// Select the actual native renderer and stand in only for the native WebView bridge and packaged asset boundary.
 vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer', () =>
     import('@/components/stream/renderers/AvccWebCodecsRenderer.native'));
+vi.mock('@/components/stream/renderers/webview/bundle.generated', () => ({
+    requireStreamWebViewBundleAsset: () => 'stream-webview-composed-asset',
+    STREAM_WEBVIEW_BUNDLE_BYTES: 32,
+}));
+vi.mock('expo-asset', () => ({
+    Asset: {
+        fromModule: (asset: string) => ({
+            localUri: `file:///app/assets/${asset}`,
+            downloadAsync: async () => {},
+        }),
+    },
+}));
 vi.mock('react-native-webview', async () => {
     const React = await import('react');
     return { WebView: React.forwardRef((props: object, ref) => {
@@ -119,6 +131,8 @@ it.each(['socket reconnect', 'native decoder exit'] as const)('recovers an admit
     let controller: ReturnType<typeof createBoundPluginSurfaceController> | undefined;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     if (native) {
+        const { File } = await import('expo-file-system');
+        await new File('file:///app/assets/stream-webview-composed-asset').write('window.__streamBundleLoaded = true;');
         vi.stubGlobal('VideoDecoder', class {});
         vi.stubGlobal('EncodedVideoChunk', class {});
     }

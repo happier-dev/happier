@@ -92,7 +92,7 @@ export function registerNativeMemoryPressureShedder(shedder: NativeMemoryPressur
 
 /**
  * Installs the default native refreshable-cache shedders (`expo-image` decoded memory cache,
- * derived transcript list/turn caches, and the reloadable Mermaid, PDF.js, and CodeMirror WebView runtime scripts).
+ * derived transcript list/turn caches, and the reloadable Mermaid, PDF.js, CodeMirror, and Stream WebView runtime scripts).
  * Never drops drafts, transcript continuity, scroll position, or user state. No-op on web.
  */
 export function installDefaultNativeMemoryPressureShedders(): () => void {
@@ -147,6 +147,14 @@ export function installDefaultNativeMemoryPressureShedders(): () => void {
             shed: async () => {
                 const { clearLoadedCodeMirrorWebViewRuntime } = await import('@/components/ui/code/editor/bridge/codemirrorWebViewRuntime');
                 clearLoadedCodeMirrorWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'stream-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedStreamWebViewSource } = await import('@/components/stream/renderers/webview/html');
+                clearLoadedStreamWebViewSource();
             },
         }),
     ];

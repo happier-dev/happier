@@ -30,9 +30,9 @@ export async function readSourceBrowserSpecs(uiPackageDir) {
   const tool = path => fileURLToPath(new URL(path, import.meta.url));
   const moduleSpec = (source, absWorkingDir, compiler, build) => ({
     source, candidate: basename(source), requiresResolution: true,
-    generate: async ({ outputPath }) => {
-      const result = await build(outputPath);
-      return { outputPath, assetPaths: [], inputPaths: [tool(compiler), tool('../tools/sourceAsset.mjs'),
+    generate: async ({ outputPath, publicationPath }) => {
+      const result = await build(outputPath, publicationPath);
+      return { outputPath, assetPaths: result.assetPaths ?? [], inputPaths: [tool(compiler), tool('../tools/sourceAsset.mjs'),
         ...readBuildInputPaths({ ...result, absWorkingDir }, { metafile: result.callerMetafile, absWorkingDir })] };
     },
   });
@@ -41,7 +41,7 @@ export async function readSourceBrowserSpecs(uiPackageDir) {
       '../../../packages/plugin-sdk/scripts/buildHostedHtmlGuestBootstrap.mjs',
       outputFile => prepareHostedHtmlGuest(uiPackageDir, { outputFile, metafile: true })),
     moduleSpec(UI_BROWSER_BUNDLE_PATHS.stream, uiPackageDir, '../tools/stream/buildStreamWebViewBundle.mjs',
-      outputFile => buildStreamWebViewBundle({ expoAppDir: uiPackageDir, outputFile, metafile: true })),
+      (outputFile, publicationPath) => buildStreamWebViewBundle({ expoAppDir: uiPackageDir, outputFile, publicationPath, metafile: true })),
     moduleSpec(UI_BROWSER_BUNDLE_PATHS.pageEditPreview, uiPackageDir, './buildPageEditPreviewBundle.mjs',
       outputFile => buildPageEditPreviewBundle({ uiPackageDir, outputFile, metafile: true })),
     { source: UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders, candidate: basename(UI_BROWSER_BUNDLE_PATHS.artifactViewerLoaders),
