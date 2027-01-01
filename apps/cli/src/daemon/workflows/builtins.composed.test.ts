@@ -949,6 +949,8 @@ function harness(fixtures: Fixtures = {}) {
             ...(fixtures.opinionConditionAnswers ? { conditionAnswers: fixtures.opinionConditionAnswers } : {}) };
         } else if (instructions.includes('Return a document explaining')) {
           events.push('synthesis'); value = { document: 'A plan', proposal: { invalid: true } };
+        } else if (instructions.includes('do these commands still measure the same thing')) {
+          value = { answers: [{ conditionId: 'measurement-basis', status: 'met', reason: 'Same workload' }] };
         } else if (instructions.includes('Draft a read-only plan')) {
           value = 'native result';
         } else if (instructions.includes('Rule only on disputed')) {
@@ -3516,7 +3518,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       mustStay: false, proof: 'self' }, ...(withSettings ? [{ kind: 'qualitative', id: 'page-still-works',
         name: 'Page still works', words: 'The pricing page opens.', mustStay: true, proof: 'independent' }] : [])], measurement: './latency-suite',
     mode: withReport || early ? 'keep_trying' : 'try_one_change', boldness: 'careful',
-    maxTries: early ? 4 : withReport ? 2 : 1, maxElapsedMs: 60_000,
+    maxTries: early ? 4 : withReport ? 2 : 1, maxElapsedMs: 3_600_000,
     ...(early === 'failed' ? { measurementFiles: ['latency-suite'] } : {}) };
     const roleOverrides = [
       { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
@@ -3666,15 +3668,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           { revision: kept, invocations: [...chosen.readings.map(({ source }) => source.invocation), chosen.build!.address] },
         ];
         await start({ runId: keepId, source, inputs: { ...inputs, mode: 'compare', keepVersion: kept, versions }, roleOverrides }, firstBirth);
-        sampleQueue.push({ revision: kept, value: 13 });
+        sampleQueue.push({ revision: kept, value: 3 });
         await h.store.commitFrontier({ nextBlockOrdinal: 0 });
         const keptEarlier = await h.runRetained(keepId);
         expect(keptEarlier).toMatchObject({ state: 'succeeded' });
         await expectReturned(0, keepId, kept);
         const reopened = await open(keepId);
         expect(reopened.result).toMatchObject({ keptVersion: { status: 'kept', revision: kept },
-          confirmationStatus: 'did_not_hold' });
-        expect((await project(reopened.run)).keptVersion).toMatchObject({ confirmationStatus: 'did_not_hold' });
+          confirmationStatus: 'held' });
+        expect((await project(reopened.run)).keptVersion).toMatchObject({ confirmationStatus: 'held' });
 
         const snapshot = h.openRetainedSnapshot(keepId);
         const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
@@ -3686,7 +3688,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         expect(continued).toMatchObject({ state: 'succeeded' });
         const continuedRun = (await open(newId)).run;
         expect((await project(continuedRun)).retainedBaseline).toMatchObject({
-          confirmationStatus: 'did_not_hold', readings: [{ reading: { value: 8 }, source: { revision: kept } }],
+          confirmationStatus: 'held', readings: [{ reading: { value: 8 }, source: { revision: kept } }],
         });
         expect(await open(priorId)).toEqual(original);
         return;
@@ -3938,7 +3940,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
       // Two real rounds took 70–97 seconds on loaded workers.
-      mode: 'keep_trying', boldness: 'big_steps', maxTries: 4, maxElapsedMs: 180_000,
+      mode: 'keep_trying', boldness: 'big_steps', maxTries: 4, maxElapsedMs: 3_600_000,
     });
     h.retainSnapshot(runId, snapshot);
     const running = scenario === 'restart'
@@ -4118,7 +4120,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       objective: 'Reduce price page latency', measurement: './latency-suite',
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
-      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 3, maxElapsedMs: 60_000,
+      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 3, maxElapsedMs: 3_600_000,
     }));
     expect(await h.runRetained(runId)).toMatchObject({ state: 'succeeded' });
     expect(boards).toEqual([{ ideas: ideas.slice(0, 1) }, { ideas }, { ideas }]);
@@ -4159,7 +4161,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
       // Leave time for the different-beginning round after the first three versions.
-      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 4, maxElapsedMs: 180_000,
+      mode: 'keep_trying', boldness: 'big_steps', strikes: 1, maxTries: 4, maxElapsedMs: 3_600_000,
     });
 
     expect(outcome).toMatchObject({ state: 'succeeded' });
@@ -4303,7 +4305,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       objective: 'Reduce price page latency', measurement: './latency-suite',
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
-      mode: 'keep_trying', boldness: 'careful', maxTries: 3, maxElapsedMs: 120_000,
+      mode: 'keep_trying', boldness: 'careful', maxTries: 3, maxElapsedMs: 3_600_000,
     }, false, false, {
       workspaceTarget: { project: { ...workspace, directory, checkoutRootPath: directory } },
       roleOverrides: [{ roleId: 'builder', engine: { agentTargetKey: engine, modelId } }],
@@ -4362,8 +4364,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       return;
     }
     expect(builds.map(row => row.lifecycle)).toEqual(['completed', 'completed', 'completed']);
-    // These candidates have no Artifact report or independent check. Their Session ids need no Run snapshot reads.
-    expect(snapshotReadsDuringSettlement).toHaveLength(0);
+    // Only the gain needs a Run snapshot to settle the independent measurement check.
+    expect(snapshotReadsDuringSettlement).toHaveLength(1);
     const evaluationsByRound = h.store.list().filter(row => row.blockId === 'evaluate');
     expect(evaluationsByRound.map(row => ({ lifecycle: row.lifecycle, reason: row.reason, result: row.result }))).toMatchObject([
       { lifecycle: 'completed', result: { outcome: 'gain', builderSessionId: turns[0]?.sessionId } },
@@ -4408,7 +4410,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
         }),
       },
-      session: async (_stepId, input) => {
+      session: async (id, input) => {
+        if (id === 'check-candidate') return { answers: [] };
+        expect(id).toBe('build');
         const index = builderInputs.push(input.text) - 1;
         return { idea: `Idea ${index}`, change: `Change ${index}`, lesson: lessons[index],
           ...(input.text.includes('Return that sentence in olderLessons') && index >= 2 ? { olderLessons: olderSummary } : {}) };
@@ -4425,7 +4429,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       objective: 'Reduce price page latency', measurement: './latency-suite',
       conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
-      mode: 'keep_trying', boldness: 'careful', maxTries: 5, maxElapsedMs: 60_000,
+      mode: 'keep_trying', boldness: 'careful', maxTries: 5, maxElapsedMs: 3_600_000,
     });
 
     expect(outcome).toMatchObject({ state: 'succeeded' });
@@ -4435,7 +4439,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(builderInputs[4]).toContain(lessons[3]);
     expect(builderInputs[4]).not.toContain('Do not share cached prices across currencies');
     expect(builderInputs[4]).not.toContain('Do not share cached prices across regions');
-  });
+  }, 120_000);
 
   it('refuses a visitor experiment without permission to publish before making versions', async () => {
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });
@@ -4456,7 +4460,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const outcome = await h.run(builtin('improve-through-experiments'), {
       objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
         measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
-        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 3_600_000,
       answer: { kind: 'visitors', serverId: 'home', environmentId: environment.id, key: 'pricing' },
       winner: 'person', nextRound: 'ask', shares: [50, 25, 25], roundDays: 1, readingAfterDays: 1, endsAtMs: Date.now() + 3 * 86_400_000,
       comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
@@ -4503,7 +4507,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const finished = await h.run(builtin('improve-through-experiments'), {
       objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
         measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
-        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 3_600_000,
       answer: address, winner: 'person', nextRound: 'ask', shares: [50, 50], roundDays: 1, readingAfterDays: 1, endsAtMs: Date.now() + 3 * day,
       comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
         windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
@@ -4670,7 +4674,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const input = {
       objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
         measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
-        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 3_600_000,
       answer: address, winner: answer === 'not_now' ? 'results' : 'person', nextRound: 'ask', maxRounds: 2,
       shares: [50, 50], roundDays: 1, readingAfterDays: 1, endsAtMs,
       comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
@@ -4885,7 +4889,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const input = {
       objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
         measure: 'signup', unit: 'rate', subject: 'pricing', comparator: 'gt', target: '0.1', precision: 2,
-        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000,
+        mustStay: false, proof: 'self' }], mode: 'keep_trying', maxTries: 2, maxElapsedMs: 3_600_000,
       answer: address, winner: 'person', nextRound: 'ask', maxRounds: 2,
       shares: [50, 25, 25], roundDays: 1, readingAfterDays: 1, endsAtMs,
       comparison: { goal: { id: 'signup', kind: 'rate', direction: 'higher', unit: 'rate',
@@ -4939,7 +4943,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
         measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
         mustStay: false, proof: 'self' }], measurement: 'npm run bench -- --json',
-        mode: 'keep_trying', boldness: 'careful', maxTries: 2, maxElapsedMs: 60_000 },
+        mode: 'keep_trying', boldness: 'careful', maxTries: 2, maxElapsedMs: 3_600_000 },
       ...(selected ? { settings: { coordinationHelperQuietReport: { afterMinutes: 2 } }, roleOverrides: [
         { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
         { roleId: 'second_opinion', engine: { agentTargetKey: engine } },

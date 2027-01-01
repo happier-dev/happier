@@ -1,3 +1,4 @@
+import { expect } from 'vitest';
 import type { WorkflowDefinitionV1, WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -23,6 +24,27 @@ export function withoutWorkflowStepRole(definition: WorkflowDefinitionV1, blockI
     return { ...block, execution };
   });
 }
+
+/** The external reviewer sees the admitted prompt and returns a completed native input turn. */
+export const unchangedExperimentMeasurement: import('./executionRunStepExecutor').WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] = {
+  async execute(actionId, input) {
+    if (actionId === 'execution.run.start') {
+      expect(input).toMatchObject({ permissionMode: 'read-only' });
+      const { localInputId, instructions } = input as { localInputId: string; instructions: string };
+      expect(instructions).toContain('do these commands still measure the same thing');
+      return { ok: true, result: { runId: localInputId, callId: 'check-call', sidechainId: 'check-sidechain' } };
+    }
+    if (actionId !== 'execution.run.get') throw new Error(`Unexpected reviewer Action: ${actionId}`);
+    const { runId } = input as { runId: string };
+    return { ok: true, result: { run: {
+      runId, callId: 'check-call', sidechainId: 'check-sidechain', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+      inputTurns: { occurrenceId: 'check', last: { turnId: 'check-turn', inputIds: [runId], state: 'completed',
+        result: { kind: 'json', value: { answers: [{ conditionId: 'measurement-basis', status: 'met', reason: 'Same workload' }] } } } },
+    } } };
+  },
+};
 
 /** Unit fixtures enter the real coordinator with the same frozen fields as production admission. */
 export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0],

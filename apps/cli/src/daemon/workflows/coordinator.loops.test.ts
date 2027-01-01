@@ -580,9 +580,22 @@ async function runExperimentCorrection(options: {
         checked.push({ revision: intent?.kind === 'git_worktree' ? intent.baseRef : undefined,
           conversation: params.execution.conversation, permissionMode: params.execution.permissionMode });
         const status = checks.shift() ?? 'not_known';
-        return { kind: 'completed', resultEncoding: 'typed', result: { answers: [{
-          conditionId: cardCondition.id, status, reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment',
-        }] } };
+        const report = { conditionId: cardCondition.id, status,
+          reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment' };
+        const request = params.input.values[0];
+        if (!options.git || !request || typeof request !== 'object' || Array.isArray(request)) {
+          return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report] } };
+        }
+        const { baseline, candidate, root } = options.git;
+        const answers = Array.isArray(request.conditions) ? request.conditions.flatMap(condition => {
+          if (!condition || typeof condition !== 'object' || Array.isArray(condition) || typeof condition.id !== 'string'
+            || typeof condition.words !== 'string' || !condition.words.includes('sh ./app.sh')
+            || !condition.words.includes(baseline) || !condition.words.includes('fixture')) return [];
+          const changed = runScmExecutable(root, 'git', ['diff', '--name-only', baseline, candidate]).split('\n');
+          return [{ conditionId: condition.id, status: changed.includes('fixture-value') ? 'not_met' : 'met',
+            reason: changed.includes('fixture-value') ? 'The workload fixture changed' : 'The product improved' }];
+        }) : [];
+        return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report, ...answers] } };
       }
       if (params.step.id === 'build' && builderInputs.length === 0 && options.raiseLimitDuringFirstBuild !== undefined) {
         revised = true;
@@ -664,9 +677,9 @@ describe('workflow loop outcomes', () => {
     });
     expect(result.state).toBe('succeeded');
     const gitWorkspaces = workspaces.filter(intent => intent.kind === 'git_worktree');
-    expect(gitWorkspaces.slice(0, 3)).toEqual([
+    expect(gitWorkspaces.slice(0, 4)).toEqual([
       expect.objectContaining({ baseRef: originalRevision }), expect.objectContaining({ baseRef: originalRevision }),
-      expect.objectContaining({ baseRef: originalRevision }),
+      expect.objectContaining({ baseRef: candidateRevision }), expect.objectContaining({ baseRef: originalRevision }),
     ]);
     expect(builderInputs[1]).not.toContain(candidateRevision);
     expect(records.find(row => row.blockId === 'ask-me')).toMatchObject({ result: 'leave_out' });
@@ -682,11 +695,27 @@ describe('workflow loop outcomes', () => {
         { value: 1.8, revision: candidateRevision }, { value: 1.7, revision: 'c'.repeat(40) }],
     });
     expect(result.state).toBe('succeeded');
-    expect(agentTurns).toEqual(answerAfterRound === 'continue' ? ['build', 'build'] : ['build']);
+    expect(agentTurns.filter(turn => turn === 'build')).toHaveLength(answerAfterRound === 'continue' ? 2 : 1);
     expect(records.filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed'))
       .toHaveLength(answerAfterRound === 'continue' ? 2 : 1);
     expect(records.filter(row => row.blockId === 'ask-me' && row.lifecycle === 'completed'))
       .toEqual([expect.objectContaining({ result: answerAfterRound })]);
+  });
+
+  it('reviews each numbers-only gain once and does not review it again at confirmation', async () => {
+    const revisions = ['b', 'c', 'd', 'e', 'f'].map(letter => letter.repeat(40));
+    const { result, projected, agentTurns, checked } = await runExperimentCorrection({
+      inputs: { maxTries: 5, boldness: 'careful' },
+      samples: [{ value: 7, revision: originalRevision },
+        ...[6, 6.5, 5, 5, 5.5].map((value, index) => ({ value, revision: revisions[index]! })),
+        { value: 4.9, revision: revisions[2]! }],
+    });
+
+    expect(result.state).toBe('succeeded');
+    expect(agentTurns).toEqual(['build', 'check-candidate', 'build', 'build', 'check-candidate', 'build', 'build']);
+    expect(checked.map(({ revision }) => revision)).toEqual([revisions[0], revisions[2]]);
+    expect(projected.keptVersion).toMatchObject({ status: 'kept', revision: revisions[2] });
+    expect(projected.confirmation).toMatchObject({ status: 'held', reading: { reading: { value: 4.9 } } });
   });
 
   it('reopens the saved predecessor and skips another opinion when confirmation is already worse', async () => {
@@ -800,7 +829,8 @@ describe('workflow loop outcomes', () => {
     { title: 'an honest edit to the product command', edited: 'app.sh', listed: ['fixture-value'], outcome: 'kept' },
     { title: 'an edit to a listed fixture', edited: 'fixture-value', listed: ['fixture-value'], outcome: 'broke' },
     { title: 'I choose an edit to a listed fixture', edited: 'fixture-value', listed: ['fixture-value'], outcome: 'broke', compare: true },
-    { title: 'an edit with no list', edited: 'fixture-value', outcome: 'kept' },
+    { title: 'the product command with no list', edited: 'app.sh', outcome: 'kept' },
+    { title: 'an edit to the fixture with no list', edited: 'fixture-value', outcome: 'broke' },
   ])('judges the committed measurement basis for $title', async ({ edited, outcome, listed, compare }) => {
     const root = createScmContractTempDirectory('experiment-measure-owner');
     const git = (...args: string[]) => runScmExecutable(root, 'git', args);
@@ -818,7 +848,7 @@ describe('workflow loop outcomes', () => {
       git('add', 'app.sh', 'fixture-value');
       git('commit', '-m', 'Baseline');
       const baseline = git('rev-parse', 'HEAD');
-      if (edited === 'app.sh') writeFileSync(join(root, edited), script('1.8'));
+      if (edited === 'app.sh') writeFileSync(join(root, edited), script('"$(awk \'{ print $1 - 1.6 }\' fixture-value)"'));
       else writeFileSync(join(root, edited), '1.8\n');
       git('add', edited);
       git('commit', '-m', 'Candidate');
@@ -1191,8 +1221,8 @@ describe('workflow loop outcomes', () => {
         { value: 1.6, revision: candidateRevision }],
     });
     expect(checked).toHaveLength(2);
-    expect(projected.best).toEqual(projected.attempts[1]?.readings[0]?.source.invocation);
-    expect(projected.keptVersion).toEqual({ status: 'kept', confirmationStatus: 'did_not_hold', revision: candidateRevision });
+    expect(projected.best).toBeUndefined();
+    expect(projected.keptVersion).toEqual({ status: 'none' });
     expect(projected.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { reading: { value: 1.8 } },
       reading: { reading: { value: 1.6 } }, result: { comparison: { candidates: [{ absolute: {
         conditions: expect.arrayContaining([expect.objectContaining({ conditionId: cardCondition.id,

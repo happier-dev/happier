@@ -51,7 +51,7 @@ import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createTestWorkflowCoordinator as createWorkflowCoordinator, unchangedExperimentMeasurement } from './workflowCoordinator.testkit';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import * as fsPromises from 'node:fs/promises';
@@ -7673,6 +7673,8 @@ it.each([
   } };
   const coordinate = (attempt: number) => workflowDaemonProcess({
     directory, storage: workerStorage, sessionInput, sessionStartup, action, encryption, credentials,
+    detachedRun: { actionExecutor: unchangedExperimentMeasurement,
+      buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
     prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: git.inspectLocation }),
   })({
     runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: encryption.witness,

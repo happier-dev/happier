@@ -772,9 +772,9 @@ describe('experiment Run page evidence', () => {
     it.each([
         { again: 1.9, confirmed: 'held', reached: true, outcome: 'kept', reason: undefined },
         { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: undefined },
-    ] as const)('reopens the slower version the person kept when confirmation is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
+    ] as const)('reopens the selected version and its confirmation when it is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
         const view = await compare(speed, [3.4, 1.9, 1.8], again, revisions[1]);
-        expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed, reached });
+        expect(view).toMatchObject({ bestId: confirmed === 'held' ? 'compare-trials:1' : null, chosen: true, confirmed, reached });
         expect(view.tries.map((item) => [item.outcome, item.value])).toEqual([[outcome, again], ['worse', 1.8]]);
         expect(view.tries[0]?.reason).toBe(reason);
         expect(view.tries[0]?.readings.slice(1)).toEqual([
@@ -784,27 +784,24 @@ describe('experiment Run page evidence', () => {
         expect(view.tries[1]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
     });
 
-    it('keeps the explicitly chosen version visible when measuring again gives no answer', async () => {
+    it('shows the selected version without keeping it when measuring again gives no answer', async () => {
         const view = await compare(speed, [3.4, 2, 1.8], null, revisions[1]);
-        expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed: 'not_known', reached: false });
-        expect(view.tries[0]).toMatchObject({ outcome: 'unresolved', reason: 'No answer' });
-        expect(describeExperimentHeadline(view)).toEqual({
-            sentence: t('experiments.endNotKnown'), tally: t('experiments.chosenTally', { name: 'Tuned' }),
-        });
+        expect(view).toMatchObject({ bestId: null, chosen: true, confirmed: 'not_known', reached: false });
+        expect(view.tries[0]).toMatchObject({ outcome: 'not_confirmed', reason: 'No answer' });
         expect(view.tries[0]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
     });
 
     it('shows a reading only on the revision measured when the chosen revision was not checked', async () => {
         const view = await compare(speed, [3.4, 1.9, 1.8], 1.1, revisions[1], revisions[2]);
-        expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed: 'not_known', reached: false });
+        expect(view).toMatchObject({ bestId: null, chosen: true, confirmed: 'not_known', reached: false });
         expect(view.tries[0]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
         expect(view.tries[1]?.readings.at(-1)).toEqual({ label: 'again', value: 1.1, values: [1.1] });
     });
 
-    it('can reopen Today as the explicitly kept version even when its confirmation fails', async () => {
+    it('reopens the readings for Today when it was selected and its confirmation failed', async () => {
         const view = await compare(speed, [3.4, 1.9, 1.8], 3.6, revisions[0]);
-        expect(view).toMatchObject({ bestId: 'compare-trials:0', chosen: true, confirmed: 'did_not_hold', reached: false });
-        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4 });
+        expect(view).toMatchObject({ bestId: null, chosen: true, confirmed: 'did_not_hold', reached: false });
+        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed' });
         expect(describeExperimentReason(view.tries[0]!, view)).toBe(t('experiments.notHeld', { first: '3.4', again: '3.6 s' }));
         expect(view.tries[0]?.readings.at(-1)).toEqual({ label: 'again', value: 3.6, values: [3.6] });
     });
@@ -852,8 +849,16 @@ describe('experiment Run page evidence', () => {
         });
     });
 
-    it('offers the second number of a version kept although that number was worse', async () => {
-        const projected = (await compareRun(speed, [3.4, 1.9, 1.8], 2.9, revisions[1])).project();
+    it('offers the second number of a version saved under the previous Keep rule', async () => {
+        const run = await compareRun(speed, [3.4, 1.9, 1.8], 2.9, revisions[1]);
+        const refused = run.project();
+        expect(readKeptExperimentVersion(refused)).toBeUndefined();
+
+        // Older persisted results could record a keep even when the confirmation failed.
+        const chosen = refused.confirmation?.chosen;
+        if (!chosen) throw new Error('Expected the addressed version selected before confirmation');
+        await finish(run, { status: 'kept', revision: chosen.source.revision, invocation: chosen.source.invocation });
+        const projected = run.project();
         expect(projected.keptVersion).toMatchObject({ status: 'kept', confirmationStatus: 'did_not_hold' });
         expect(readKeptExperimentVersion(projected)).toMatchObject({
             value: '2.9 s',

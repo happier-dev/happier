@@ -137,7 +137,7 @@ const candidateResult = {
     properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' },
       olderLessons: { type: 'string' }, report: { type: 'object' } } },
 } satisfies Extract<WorkflowBlock, { kind: 'step' }>['result'];
-const reportInstructions = 'Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.';
+const reportInstructions = 'Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands, every file listed in measurementFiles, and what the commands measure. Do not change the benchmark scripts, fixtures, workload or reset to improve the number.';
 const useOnlyRankedIdea = 'When an idea is supplied, build that idea only. Leave ideas assigned to other versions to their own builders.';
 const roundRule = (path: (string | number)[]) => result('what-counts-now', path, outer(1));
 const { $schema: _ideasSchema, ...ideasSchema } = z.toJSONSchema(WorkflowExperimentIdeaCollectionV1Schema,

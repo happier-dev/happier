@@ -284,7 +284,11 @@ it.each([
     }
 });
 
-it.each([false, true])('opens New at once and offers the Project’s versions when its computer answers (offline: %s)', async (offline) => {
+it.each([
+    { offline: false, recheck: 2.4 },
+    { offline: false, recheck: null },
+    { offline: true, recheck: null },
+])('offers the earlier kept version after a newer recheck (offline: $offline, recheck: $recheck)', async ({ offline, recheck }) => {
     const { Dimensions } = await import('react-native');
     const { ModalProvider } = await import('@/modal/ModalProvider');
     const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
@@ -297,14 +301,19 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
     const { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } = await import('@happier-dev/protocol/workflows/workflowStarterOriginV1');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { selectWorkflowInvocationCurrentOpened, workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { ExperimentRunPage } = await import('@/components/experiments/ExperimentRunPage');
+    const { createExperimentRoute } = await import('@/components/experiments/experimentRoute');
     const accountId = 'checkout-owner';
+    const serverIdentityId = `srv_${(offline ? '1' : '2').repeat(32)}`;
     const serverId = await homes.addHome({
-        serverIdentityId: `srv_${(offline ? '1' : '2').repeat(32)}`, currentAccount: true, name: 'Checkout Home', serverUrl: `https://checkout-versions-${offline}.test`,
+        serverIdentityId, currentAccount: true, name: 'Checkout Home', serverUrl: `https://checkout-versions-${offline}.test`,
         accountId, accountEncryptionMode: 'plain', hostedEscrowEnabled: false,
     });
     const revisions = Array.from({ length: 50 }, (_, index) => (index + 16).toString(16).repeat(20));
     const [today, original, kept] = revisions as [string, string, string];
     const picked = revisions[37]!;
+    const rejected = revisions[3]!;
     const workspaceRef = { id: 'checkout', serverId, machineId: 'local', rootPath: '/repo', createdAtMs: 1 };
     const response = ScmLogListResponseSchema.parse(offline ? { success: false, error: 'Machine offline' } : {
         success: true, entries: revisions.map((sha, index) => ({ sha, shortSha: sha.slice(0, 7),
@@ -334,16 +343,20 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
         starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
         blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check the outcome', references: [], attachments: [] } }],
     });
-    const runList = await createWorkflowRunListStorageFixture({ definition, runs: [run], metadata: { title: 'Checkout latency' } });
-    const held = await retainedComparison(run, original, kept);
-    const progressEnvelopesByInvocationId = Object.fromEntries(held.rows.map(({ index, envelope }) => [index.id, envelope]));
+    const rejectedRun = { ...run, id: `${run.id}-later` };
+    const runList = await createWorkflowRunListStorageFixture({ definition, runs: [rejectedRun, run], metadata: { title: 'Checkout latency' } });
+    const held = await retainedComparison(run, original, kept, 1);
+    const refused = await retainedComparison(rejectedRun, kept, rejected, recheck, true);
+    const byRunId = new Map([[run.id, held.rows], [rejectedRun.id, refused.rows]]);
     const historyReads = () => homes.requestsFor(route).filter(request => (request.input as { operation?: string }).operation === 'invocations.list');
     homes.answer(serverId, `POST ${route}`, { select: raw => {
         const input = raw as { operation: string; runId: string; progressEnvelopes?: boolean };
         if (input.operation === 'list') return { body: runList };
-        if (input.operation !== 'invocations.list' || input.runId !== run.id) throw new Error('Unexpected Run history request');
-        return { body: { invocations: held.rows.map(({ index }) => index), parentRevision: 1,
-            ...(input.progressEnvelopes ? { progressEnvelopesByInvocationId, keyCensus: runList.keyCensusByRunId[run.id] } : {}),
+        const rows = byRunId.get(input.runId);
+        if (input.operation !== 'invocations.list' || !rows) throw new Error('Unexpected Run history request');
+        const progressEnvelopesByInvocationId = Object.fromEntries(rows.map(({ index, envelope }) => [index.id, envelope]));
+        return { body: { invocations: rows.map(({ index }) => index), parentRevision: 1,
+            ...(input.progressEnvelopes ? { progressEnvelopesByInvocationId, keyCensus: runList.keyCensusByRunId[input.runId] } : {}),
         } };
     } });
     const execute = vi.fn(async (input: unknown) => {
@@ -376,11 +389,39 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
         });
         expect(screen.findByTestId('experiments-new'), screen.getTextContent()).not.toBeNull();
         await waitForHomeGovernance(() => {
-            const opened = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(run.id, account.accountLifetime.scope)];
-            for (const { index } of held.rows) expect(selectWorkflowInvocationCurrentOpened(opened, index.id)).toBeDefined();
+            for (const [runId, rows] of byRunId) {
+                const opened = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, account.accountLifetime.scope)];
+                for (const { index } of rows) expect(selectWorkflowInvocationCurrentOpened(opened, index.id)).toBeDefined();
+            }
         });
-        expect(historyReads()).toHaveLength(1);
+        expect(historyReads()).toHaveLength(2);
+        const rowText = (id: string) => screen.getTextContent(screen.findByTestId(`experiments-entry-${id}`)!);
+        const heldHeadline = t('experiments.headlineBetter', { now: '1', before: '3 seconds' });
+        await waitForHomeGovernance(() => {
+            expect(rowText(run.id)).toContain(heldHeadline);
+            expect(rowText(rejectedRun.id)).not.toContain(heldHeadline);
+        });
+        if (!offline) {
+            await screen.pressByTestIdAsync(`experiments-entry-${run.id}`);
+            expect(push).toHaveBeenLastCalledWith(createExperimentRoute(run.id, serverIdentityId));
+            const noOp = () => {};
+            const page = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}>
+                <AppPaneProvider><ExperimentRunPage run={run} accountLifetime={account.accountLifetime} title="Checkout latency"
+                    definition={definition} maxTries={null} steps={null} stepsUnderTitle={() => null} inputs={{ mode: 'compare' }}
+                    canAnswer={false} onOpenSession={noOp} onOpenCommit={noOp} onOpenReviewHref={noOp} onBack={noOp}
+                    onOpenExperiments={noOp} /></AppPaneProvider>
+            </InjectedAuthProvider>);
+            try {
+                await waitForHomeGovernance(() => {
+                    expect(page.getTextContent()).toContain(heldHeadline);
+                    expect(page.getTextContent()).toContain(t('experiments.endHeldOwnCheck'));
+                });
+            } finally {
+                await page.unmount();
+            }
+        }
         expect(logCalls()).toHaveLength(0);
+        const historyReadsBeforeNew = historyReads().length;
         await screen.pressByTestIdAsync('experiments-new');
         await waitForHomeGovernance(() => expect(screen.findByTestId('experiment-start-options')).not.toBeNull());
         expect(logCalls()).toEqual([expect.objectContaining({ machineId: 'local', serverId,
@@ -411,7 +452,8 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
         const picker = () => screen.root.findAll(node => typeof node.props.onCommit === 'function' && Array.isArray(node.props.candidates))[0]!.props as MultiSelectFieldProps;
         const offers = () => picker().candidates;
         expect(offers()).toHaveLength(50);
-        expect(offers()[0]).toMatchObject({ id: kept, title: 'Quicker checkout', subtitle: `1 s · ${kept.slice(0, 7)} · ${t('experiments.endNotKnown')}` });
+        expect(offers()[0]).toMatchObject({ id: kept, title: 'Quicker checkout', subtitle: `1 s · ${kept.slice(0, 7)}` });
+        expect(offers().find(({ id }) => id === rejected)?.title).toBe('Update checkout 3');
         expect(picker().selectedIds).toEqual([today]);
         await act(async () => { void picker().onCommit([kept, today, original, picked]); });
         await screen.pressByTestIdAsync(`experiment-start-version:${original}`);
@@ -420,12 +462,13 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
         await waitForHomeGovernance(() => expect(execute, screen.getTextContent()).toHaveBeenCalledTimes(1));
         const submitted = WorkflowRunStartRequestV1Schema.parse(execute.mock.calls[0]![0]);
         expect(submitted.inputs).toMatchObject({ mode: 'compare', objective: 'Checkout latency' });
+        if (!held.invocation) throw new Error('Expected the earlier keep to have a confirmation invocation');
         expect(submitted.inputs?.versions).toEqual([
             { revision: today, name: `Update checkout 0 · ${today.slice(0, 7)}` },
             { revision: kept, name: 'Quicker checkout', invocations: [held.invocation] },
             { revision: picked, name: `Update checkout 37 · ${picked.slice(0, 7)}` },
         ]);
-        expect(historyReads()).toHaveLength(1);
+        expect(historyReads()).toHaveLength(historyReadsBeforeNew);
         expect(logCalls()).toHaveLength(1);
     } finally {
         await screen.unmount();
@@ -439,6 +482,8 @@ async function retainedComparison(
     run: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowRunSummaryV1,
     original: string,
     kept: string,
+    recheck: number | null,
+    followsKept = false,
 ) {
     const { StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
     const { MACHINES_COMMAND_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -458,14 +503,15 @@ async function retainedComparison(
             logicalInvocationRecordId: id, invocationPath: { blockId, scope: [] }, result,
         }) });
     }
-    const versions = [original, kept].map((revision, position) => {
+    const firstMeasurements = [original, kept].map((revision, position) => {
         const id = `${run.id}-reading-${position}`;
         const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, sequence: String(position), lifecycle: 'completed' });
         const invocation = { runId: run.id, invocationRecordId: id, invocationAttempt: index.attempt };
         const reading = WorkflowRevisionAddressedReadingV1Schema.parse({
             source: { invocation, revision, environment: 'bench', runner: 'runner' },
             reading: { kind: 'value', measure: 'p95', subject: 'checkout', unit: 's', period: { from: 100, to: 200 },
-                value: position === 0 ? 3 : 1, coverage: 'complete' },
+                value: position === 0 ? (followsKept ? 1 : 3) : (followsKept ? 0.7 : 1),
+                coverage: 'complete' },
         });
         rows.push({ index, progress: WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: index.attempt, logicalInvocationRecordId: id,
@@ -473,12 +519,13 @@ async function retainedComparison(
             execution: { kind: 'action', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1, localInputId: id, actionRequestId: id, input: { command: './measure.sh' } },
             reading,
         }) });
-        return { revision, name: position === 0 ? 'Original checkout' : 'Quicker checkout', invocations: [invocation] };
+        return { reading, version: { revision, name: position === 0 ? 'Original checkout' : 'Quicker checkout', invocations: [invocation] } };
     });
     const evaluate = (input: unknown) => executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input), async address => {
         const row = rows.find(({ index }) => index.id === address.invocationRecordId && index.runId === address.runId && index.attempt === address.invocationAttempt);
         return row && { row, readRun: async () => { throw new Error('The previous comparison uses measured readings'); } };
     }, async () => undefined);
+    const versions = firstMeasurements.map(entry => entry.version);
     const admitted = await evaluate({ phase: 'prepare_compare', versions, objective: 'Checkout latency', repeats: 1,
         measurement: './measure.sh', confirmation: './check.sh', confirmationReset: '', goodEnough: null, aimFor: '',
         conditions: [{ kind: 'measure', id: 'speed', name: 'Checkout latency', measure: 'p95', unit: 's', subject: 'checkout',
@@ -489,13 +536,33 @@ async function retainedComparison(
     const compared = await evaluate({ phase: 'evaluate_compared', conditions, repeats, versions: prepared, keepVersion: kept });
     const selected = await evaluate({ phase: 'select', compared, compareRule: admitted });
     if (!selected || !('selection' in selected)) throw new Error('Expected the previous comparison to select a version');
-    const confirmed = await evaluate({ phase: 'confirm', selection: selected.selection });
-    if (!confirmed || !('keptVersion' in confirmed) || confirmed.keptVersion?.status !== 'kept') throw new Error('Expected the previous comparison to keep a version');
+    const first = firstMeasurements[1]!.reading;
+    const repeat = recheck === null ? null : WorkflowRevisionAddressedReadingV1Schema.parse({
+        source: { ...first.source, invocation: { ...first.source.invocation, invocationRecordId: `${run.id}-confirmed` } },
+        reading: { ...first.reading, value: recheck },
+    });
+    if (repeat) {
+        const { invocationRecordId: id } = repeat.source.invocation;
+        const index = createWorkflowInvocationIndexFixture({ id, runId: run.id, sequence: String(rows.length), lifecycle: 'completed' });
+        rows.push({ index, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: index.attempt, logicalInvocationRecordId: id,
+            invocationPath: { blockId: 'confirm-measure', scope: [] }, reading: repeat,
+        }) });
+    }
+    const measurements = repeat ? [{ results: { 'confirm-measure-evidence': repeat } }] : [];
+    const confirmed = await evaluate({ phase: 'confirm', selection: selected.selection, measurements });
+    if (!confirmed || !('keptVersion' in confirmed)) throw new Error('Expected a confirmation');
+    if (followsKept) {
+        expect(confirmed).toMatchObject({ status: recheck === null ? 'not_known' : 'did_not_hold',
+            keptVersion: { status: 'none' }, chosenReadings: [first], readings: repeat ? [repeat] : [] });
+    } else {
+        expect(confirmed).toMatchObject({ status: 'held', keptVersion: { status: 'kept' } });
+    }
     record('evaluate-compared', StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(compared))));
     record('confirm', confirmed);
     record('experiment-result', await evaluate({ phase: 'finish', mode: 'compare', keptVersion: confirmed.keptVersion,
-        confirmationStatus: 'confirmationStatus' in confirmed ? confirmed.confirmationStatus : undefined }));
-    return { invocation: versions[1]!.invocations[0]!, rows: rows.map(({ index, progress }) => ({
+        ...('confirmationStatus' in confirmed ? { confirmationStatus: confirmed.confirmationStatus } : {}) }));
+    return { invocation: repeat?.source.invocation, rows: rows.map(({ index, progress }) => ({
         index, envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
                 recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },

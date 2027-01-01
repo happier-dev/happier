@@ -10,7 +10,7 @@ import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protoc
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createTestWorkflowCoordinator as createWorkflowCoordinator, unchangedExperimentMeasurement } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -2235,7 +2235,7 @@ it.each([
     }),
       observeRun: async () => { throw new Error('Unexpected awaited Run'); } },
     detachedRun: { ...baseExecution.detachedRun, actionExecutor: { execute: async (id, input) => {
-      if (id !== 'action.invoke') throw new Error('Unexpected detached Action: ' + id);
+      if (id !== 'action.invoke') return await unchangedExperimentMeasurement.execute(id, input);
       const range = (input as { input: { range: { from: number; to: number } } }).input.range;
       return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
         provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };

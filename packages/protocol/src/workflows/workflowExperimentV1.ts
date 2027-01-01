@@ -564,8 +564,10 @@ function readDisplacedTry(row: ExperimentInvocation['row'] | undefined, round: n
 function checkPlan(
   conditions: readonly ExperimentCondition[], observed: readonly WorkflowRevisionAddressedReadingV1[],
   reference: readonly WorkflowRevisionAddressedReadingV1[], repeats: number, requireGain: boolean, checks: readonly CheckedVersion[] = [],
+  measurementCheck?: z.infer<typeof wordCondition>,
 ) {
   const words = wordsToCheck(conditions);
+  if (measurementCheck) words.push(measurementCheck);
   if (!words.length) return {};
   const numericRule = conditions.filter(condition => !words.some(word => word.id === condition.id));
   const candidate = version(numericRule, observed);
@@ -590,6 +592,23 @@ async function measurementChanged(
 ): Promise<boolean> {
   if (!paths?.length || !before || before === after) return false;
   return (await read(before, after, paths)).length > 0;
+}
+
+function measurementBasisCheck(rule: z.infer<typeof admittedRuleSchema>, before: string | undefined) {
+  if (!before || rule.measurementFiles?.length || !rule.measurement) return;
+  let id = 'measurement-basis';
+  while (rule.conditions.some(condition => condition.id === id)) id += '-basis';
+  const commands = JSON.stringify({ measurement: rule.measurement, confirmation: rule.confirmation, reset: rule.confirmationReset });
+  return { id, words: `Compared with commit ${before}, do these commands still measure the same thing on the assigned commit? Commands: ${commands}. Inspect the change and relevant evidence. Answer not_met if it changed what is measured, such as the benchmark script, fixture, workload or reset. Ordinary improvements to the product that these commands exercise are allowed, even if the command invokes the product directly.` };
+}
+
+function checkReportsChangedMeasurement(
+  check: CheckedVersion | undefined, revision: string, basis: ReturnType<typeof measurementBasisCheck>,
+): boolean {
+  if (!basis || check?.request.revision !== revision
+    || !check.request.conditions.some(condition => sameStrictJsonValue(condition, basis))) return false;
+  const answers = check.answers.filter(answer => answer.conditionId === basis.id);
+  return answers.length === 1 && answers[0]?.status === 'not_met';
 }
 
 function candidateReadings(input: { measurements?: unknown[]; refinedMeasurements?: unknown[] }) {
@@ -947,7 +966,7 @@ export async function executeWorkflowExperimentV1(
       : ruledOut || earlierGuardFailed || answer.reason === 'guard_failed' || lostPriorPass ? 'did_not_hold'
         : answer.comparison === 'not_comparable' ? 'not_known'
           : answer.comparison === 'better' || (explicitlyChosen && answer.comparison === 'tie') ? 'held' : 'did_not_hold';
-    const retained = explicitlyChosen || status === 'held' ? incumbent : status === 'did_not_hold' ? priorTry : undefined;
+    const retained = status === 'held' ? incumbent : status === 'did_not_hold' ? priorTry : undefined;
     const kept = retained && primaryReading(conditions, retained.readings);
     const source = kept?.source.revision && retained?.reportInvocation ? await readHeld(retained.reportInvocation) : undefined;
     const report = readBuildReport(source?.row);
@@ -964,8 +983,13 @@ export async function executeWorkflowExperimentV1(
   const old = rule.previous?.incumbent;
   const baseline = readings(input.baseline, 'baseline');
   const reference = old?.readings ?? baseline;
+  const baselineRevision = primaryReading(rule.conditions, baseline)?.source.revision;
+  // Use the original measurement contract even when a later try starts from a retained version.
+  const measurementCheck = measurementBasisCheck(rule, baselineRevision);
   if (input.phase === 'plan_candidate_check') {
-    const { request: plan } = checkPlan(rule.conditions, candidateReadings(input).readings, reference, rule.repeats, true);
+    const observed = candidateReadings(input).readings;
+    const pending = primaryReading(rule.conditions, observed)?.source.revision === baselineRevision ? undefined : measurementCheck;
+    const { request: plan } = checkPlan(rule.conditions, observed, reference, rule.repeats, true, [], pending);
     return plan ? { plan } : {};
   }
   // Old saved Workflows still submit one build and its measurements to the round evaluator.
@@ -982,12 +1006,12 @@ export async function executeWorkflowExperimentV1(
       }
       return { readings: [], lesson: 'The build produced no candidate.' };
     });
-  const measurementBase = primaryReading(rule.conditions, readings(input.retained ?? [], 'retained'))?.source.revision
-    ?? primaryReading(rule.conditions, baseline)?.source.revision;
+  const measurementBase = primaryReading(rule.conditions, readings(input.retained ?? [], 'retained'))?.source.revision ?? baselineRevision;
   const candidates = await Promise.all(tried.map(async record => {
     const candidate = version(rule.conditions, record.readings, record.check ? [record.check] : []);
-    const edited = candidate && await measurementChanged(rule.measurementFiles,
-      measurementBase, candidate.expected.basis.revision, readChangedPaths);
+    const revision = candidate?.expected.basis.revision;
+    const edited = revision !== undefined && (checkReportsChangedMeasurement(record.check, revision, measurementCheck)
+      || await measurementChanged(rule.measurementFiles, measurementBase, revision, readChangedPaths));
     return { record, candidate, edited };
   }));
   const comparison = compareWorkflowGoalCandidatesV1({

@@ -53,7 +53,8 @@ async function compareAgain(inputs: Readonly<Record<string, JsonValue>>) {
     const { objective, conditions, goodEnough, measurement, confirmation, confirmationReset, aimFor, repeats, versions, keepVersion } = inputs;
     const rule = await run({ phase: 'prepare_compare', objective, conditions, goodEnough, measurement, confirmation, confirmationReset, aimFor, repeats, versions });
     const compared = await run({ phase: 'evaluate_compared', conditions, repeats, versions: rule.versions, keepVersion });
-    return { gaps: rule.gaps, selected: await run({ phase: 'select', compared, compareRule: rule }) };
+    const selected = await run({ phase: 'select', compared, compareRule: rule });
+    return { gaps: rule.gaps, selected, run };
 }
 
 describe('Keep it', () => {
@@ -74,6 +75,23 @@ describe('Keep it', () => {
         const slower = { ...first, attempts: [attempt(0, readings('slower', 'd', 3.9, 3.9))] };
         const { selected } = await compareAgain(writeExperimentKeepInputs(slower, view, 'trials:0', original, 'Today')!);
         expect(selected.revision).toBe('d'.repeat(40));
+    });
+
+    it.each([
+        { status: 'held', values: [1.8, 1.8], keep: 'kept' },
+        { status: 'did_not_hold', values: [2.4, 2.4], keep: 'none' },
+        { status: 'not_known', values: [], keep: 'none' },
+    ])('only keeps the requested commit when the recheck holds ($status)', async ({ status, values, keep }) => {
+        const { run, selected } = await compareAgain(writeExperimentKeepInputs(first, view, 'trials:1', original, 'Today')!);
+        const measurements = readings('again', 'c', ...values).map(reading => ({ results: { 'confirm-measure-evidence': reading } }));
+        const confirmation = await run({ phase: 'confirm', selection: selected.selection, measurements });
+
+        expect(confirmation).toMatchObject({
+            status,
+            keptVersion: keep === 'kept' ? { status: keep, revision: 'c'.repeat(40) } : { status: keep },
+            chosenReadings: first.attempts[1]!.readings,
+            readings: measurements.map(row => row.results['confirm-measure-evidence']),
+        });
     });
 
     it('takes along who answered what must stay, so nobody is asked again', () => {
