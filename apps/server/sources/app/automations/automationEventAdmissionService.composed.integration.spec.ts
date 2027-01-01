@@ -7019,8 +7019,9 @@ describe("Automation Event admission", () => {
         remote.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async params => {
             expect(params.arguments).toEqual(source.input);
             pollCursors.push(params.cursor);
+            // A retry keeps the source's pace, so the page whose Home response is lost asks for no wait.
             return { events: [{ eventId, name: source.eventName, timestamp, data: externalData, cursor: checkpoint }],
-                cursor: checkpoint, hasMore: false, nextPollMs: 60_000 };
+                cursor: checkpoint, hasMore: false, nextPollMs: pollCursors.length === 1 ? 0 : 60_000 };
         });
         const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
         const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
