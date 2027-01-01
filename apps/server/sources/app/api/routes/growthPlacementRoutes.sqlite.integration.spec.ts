@@ -821,7 +821,7 @@ it('publishes a scheduled X post from Home using the linked credential grant wit
             expect(result.ok).toBe(true);
             return result;
         } },
-    } as unknown as PluginAccountActionContext['services'];
+    } as unknown as PluginAccountActionContext['services'] & PluginInvocationContext['services'];
     const socialHost = await createPluginTestkit({ manifest: social.manifest, module: social, services });
     const action = socialAccountActions[social.SOCIAL_ACTIONS.schedule];
     const scheduled = await action.run(action.inputSchema.parse({
