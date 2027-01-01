@@ -600,6 +600,9 @@ export class DaemonVoiceInferenceClient {
 
         const reader = await this.deps.openLocalUploadSourceReader(params.source);
         try {
+            if (reader.sizeBytes === 0) {
+                return { text: '', language: null, modelPackId: null };
+            }
             const sizeBytes = typeof reader.sizeBytes === 'number' && Number.isFinite(reader.sizeBytes) && reader.sizeBytes > 0
                 ? reader.sizeBytes
                 : null;
