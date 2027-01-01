@@ -55,6 +55,7 @@ export type PublicShareReviewDraft = Readonly<{
     replyDrafts: ReadonlyMap<string, DraftText>;
     withdrawnDrafts: readonly Readonly<{ kind: WithdrawnDraftKind; text: string }>[];
     nextBeforeSeq: number | null;
+    visibleDraftTargets: ReadonlyMap<string, string | undefined>;
 }>;
 
 /**
@@ -77,6 +78,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let loaded = false;
     /** Home has answered with these rows; until then the list is unknown, not empty. */
     let listRead = false;
+    let resume = input.draft;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
     let picked: readonly PickedPin[] = input.draft?.picked ?? [];
@@ -260,7 +262,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (signal.aborted) return;
             const snapshot = (): PublicShareReviewDraft => ({
                 text: text.value, name: nameInput.value, email: emailInput.value, picked,
-                editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts), nextBeforeSeq,
+                editing, editDrafts: new Map(editDrafts), replying, replyDrafts: new Map(replyDrafts),
+                nextBeforeSeq: resume ? resume.nextBeforeSeq : nextBeforeSeq,
+                visibleDraftTargets: resume?.visibleDraftTargets ?? new Map(comments
+                    .filter(({ id }) => editing === id || replying === id || editDrafts.has(id) || replyDrafts.has(id))
+                    .map(comment => [comment.id, comment.opened?.text])),
                 withdrawnDrafts: Array.from(withdrawnDrafts.querySelectorAll('textarea'), area => ({
                     kind: area.dataset.commentDraft === 'withdrawn-edit' ? 'edit' : 'reply',
                     text: area.value,
@@ -283,6 +289,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         newestReadFailure = null;
         closeReactorList();
         review = null;
+        resume = undefined;
         comments = [];
         listRead = false;
         nextBeforeSeq = null;
@@ -665,6 +672,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     function reconcileMissingDrafts(
         previousPage: readonly PublicShareGuestComment[],
         coverage: 'all' | 'previously-visible' | 'narrowed-audience',
+        resumedTargets?: PublicShareReviewDraft['visibleDraftTargets'],
     ) {
         const admitted = new Set(comments.map(comment => comment.id));
         // After narrowing, only known other-guest rows lose draft eligibility on a
@@ -672,9 +680,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const excluded = coverage === 'all' ? null : new Set(previousPage
             .filter(comment => coverage === 'previously-visible' || (!comment.mine && comment.author === 'guest'))
             .map(comment => comment.id));
-        const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id));
+        const isMissing = (id: string) => !admitted.has(id) && (!excluded || excluded.has(id) || resumedTargets?.has(id));
         for (const id of editDrafts.keys()) {
-            if (isMissing(id)) keepWithdrawnEdit(id, previousPage.find(comment => comment.id === id)?.opened?.text);
+            if (isMissing(id)) keepWithdrawnEdit(id,
+                previousPage.find(comment => comment.id === id)?.opened?.text ?? resumedTargets?.get(id));
         }
         if (editing !== null && isMissing(editing)) discardEdit(editing);
         for (const id of replyDrafts.keys()) {
@@ -836,9 +845,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         reconcileReactorList(previouslyVisible, visibilityChanged || previous?.commentMode !== newest.review.commentMode);
         nextBeforeSeq = newest.nextBeforeSeq;
         if (nextBeforeSeq === null) {
-            reconcileMissingDrafts(previouslyVisible, 'all');
+            reconcileMissingDrafts(previouslyVisible, 'all', resume?.visibleDraftTargets);
         } else if (newest.coversLoadedRange) {
-            reconcileMissingDrafts(previouslyVisible, 'previously-visible');
+            reconcileMissingDrafts(previouslyVisible, 'previously-visible', resume?.visibleDraftTargets);
         } else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
             reconcileMissingDrafts(previouslyVisible, 'narrowed-audience');
         }
@@ -846,6 +855,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;
+        resume = undefined;
         if (typeof notice === 'object' || notice === FAILURE_COPY.comment_missing
             || notice === FAILURE_COPY.comments_disabled || notice === FAILURE_COPY.unavailable) notice = null;
         newestReadFailure = null;
@@ -897,17 +907,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     ) {
         const newestIds = new Set(newest.comments.map(comment => comment.id));
         let cursor = newest.nextBeforeSeq;
-        const resume = loaded ? undefined : input.draft;
-        const needsEarlierDraft = resume !== undefined && [editing, replying].some(id => id !== null && !newestIds.has(id));
+        const resumeEarlier = resume && [...resume.visibleDraftTargets.keys()].some(id => !newestIds.has(id)) ? resume : undefined;
         // A resumed editor may be on an earlier page. Regular refreshes need a shared row to join the pages.
         if (previous?.commentVisibility !== newest.review.commentVisibility
-            || (!needsEarlierDraft && (!loaded || !overlappingRows.some(comment => newestIds.has(comment.id))))) {
+            || (!resumeEarlier && (!loaded || !overlappingRows.some(comment => newestIds.has(comment.id))))) {
             return { ok: true as const, value: newest };
         }
 
         const admitted = [...newest.comments];
         // Home orders by sequence. Re-read through the previous cursor, taking the entire last page Home admits.
-        const through = needsEarlierDraft ? resume.nextBeforeSeq : nextBeforeSeq;
+        const through = resumeEarlier ? resumeEarlier.nextBeforeSeq : nextBeforeSeq;
         while (cursor !== null && (through === null || cursor > through)) {
             const earlier = await client.list(cursor);
             if (!isCurrent()) return null;

@@ -1037,7 +1037,7 @@ it("keeps copyable withdrawn drafts through Continue and respects Discard", asyn
   expect(fetch.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
 });
 
-it.each(["refresh", "send"] as const)("keeps guest drafts when the open page requires consent on %s", async trigger => {
+it.each(["refresh", "send", "earlier page failure", "earlier page withdrawal"] as const)("keeps guest drafts when the open page requires consent on %s", async trigger => {
   const origin = "https://viewer.example.test";
   const root = document.body.appendChild(document.createElement("main"));
   root.id = "public-share-viewer";
@@ -1054,7 +1054,17 @@ it.each(["refresh", "send"] as const)("keeps guest drafts when the open page req
   };
   const existing = plainComment("existing", "Earlier comment", 1);
   const recent = plainComment("recent", "Recent comment", 10);
+  const olderDraft = trigger !== "refresh";
+  const recentPage = [
+    recent,
+    plainComment("bridge", "A comment between pages", 30),
+  ];
+  const olderPage = [
+    plainComment("earlier", "An earlier comment", 20),
+    existing,
+  ];
   let required = false;
+  let failEarlierPage = trigger === "earlier page failure";
   const sends: Array<{ text: string; consent: boolean }> = [];
   const guestSecrets = new Set<string | null>();
   const sentBodies = new Set<RequestInit["body"]>();
@@ -1075,8 +1085,20 @@ it.each(["refresh", "send"] as const)("keeps guest drafts when the open page req
     }
     if (required && !admitted) throw new Error("Open the Artifact with consent before requesting its review.");
     if (write) return Response.json({ comment: { ...plainComment("reply", "Draft reply", 2), replyTo: existing.id } });
-    if (trigger === "send" && !url.searchParams.has("beforeSeq")) {
-      return Response.json({ ...openReview, nextBeforeSeq: 10, comments: [recent] });
+    if (olderDraft) {
+      if (!url.searchParams.has("beforeSeq")) {
+        return Response.json({ ...openReview, nextBeforeSeq: 30, comments: recentPage });
+      }
+      if (consent && failEarlierPage) {
+        failEarlierPage = false;
+        return new Response(null, { status: 503 });
+      }
+      const withdrawn = consent && trigger === "earlier page withdrawal";
+      return Response.json({
+        ...openReview,
+        nextBeforeSeq: withdrawn ? 10 : 11,
+        comments: withdrawn ? [olderPage[0]!, plainComment("older", "Another older comment", 10)] : olderPage,
+      });
     }
     return Response.json({ ...openReview, nextBeforeSeq: null, comments: [existing] });
   };
@@ -1092,7 +1114,7 @@ it.each(["refresh", "send"] as const)("keeps guest drafts when the open page req
       URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array: NodeUint8Array, crypto: webcrypto,
       atob, btoa, AbortController, Event, addEventListener: handlers.set.bind(handlers),
     }, { contextCodeGeneration: { strings: false, wasm: false } });
-    if (trigger === "send") {
+    if (olderDraft) {
       await vi.waitFor(() => expect(root.textContent).toContain("Recent comment"));
       clickButton(root, "Load earlier comments");
     }
@@ -1118,6 +1140,22 @@ it.each(["refresh", "send"] as const)("keeps guest drafts when the open page req
     expect(root.textContent).not.toContain("Earlier comment");
     expect(root.querySelector("textarea")).toBeNull();
     clickButton(root, "Continue");
+    if (trigger === "earlier page failure") {
+      await vi.waitFor(() => expect(root.textContent).toContain("Try again"));
+      clickButton(root, "Try again");
+    }
+    if (trigger === "earlier page withdrawal") {
+      const area = (kind: string) => root.querySelector<HTMLTextAreaElement>(`[data-comment-draft="withdrawn-${kind}"]`);
+      await vi.waitFor(() => expect(area("edit")?.value).toBe("Draft edit"));
+      expect(area("edit")?.readOnly).toBe(true);
+      expect(area("reply")?.value).toBe("Draft reply");
+      expect(area("reply")?.readOnly).toBe(true);
+      expect(root.textContent).toContain("Load earlier comments");
+      clickButton(area("edit")!.parentElement!, "Discard");
+      expect(area("edit")).toBeNull();
+      expect(sends).toEqual([]);
+      return;
+    }
 
     await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>('textarea[data-comment-draft="edit"]')?.value).toBe("Draft edit"));
     expect(root.textContent).toContain("Shared text");
