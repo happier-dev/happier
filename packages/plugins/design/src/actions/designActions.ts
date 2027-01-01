@@ -1125,14 +1125,14 @@ export const designActions = {
         putDesignPictureFramesInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
         z.strictObject({
-            ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),
+            ...mutation, fromWork: z.strictObject({ ref, revision: revision.optional(), frameIds: z.array(designId).min(1).optional() }),
             parentId: z.union([designId, z.null()]).optional(),
         }),
     ]), true, async (input, context) => {
         if ('fromPictures' in input) return writeDesignPictureFrames(input, context);
         if (!('fromWork' in input)) return writeDesignFrame(input, context);
         const basis = await readMutation(context, input, { verifyAllObserved: true });
-        const source = await openWork(context, input.fromWork.ref);
+        const source = await openSelectedWork(context, input.fromWork.ref, input.fromWork.revision);
         const insert = prepareDesignFrameCopy({
             ...source, work: designWorkWithEffectiveTokens(source.work, linkedTokenModes(source)),
         }, { frameIds: input.fromWork.frameIds, parentId: input.parentId, frameRevision: nextWorkRevision(basis) });

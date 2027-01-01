@@ -25,6 +25,7 @@ import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture } from '../../testkit/designMixFixture.js';
+import { readDesignWorkDocument } from './designArtifactReads.js';
 import { DESIGN_PAGE_LAYOUT, designFramePlacements } from './editor/designWorkProjection.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 import { watchDesignAppearance } from './designAppearance.js';
@@ -151,6 +152,45 @@ it('only lists confirmed unfiled Designs the person owns under Yours', async () 
   expect(panel.textContent).not.toContain('Unknown filing');
 });
 
+it.each(['all frames', 'one frame'] as const)('inserts %s from the Work that Studio previewed', async choice => {
+  const fixture = await createDesignMixFixture();
+  onTestFinished(() => fixture.dispose());
+  fixture.titles.set('first', 'Launch kit');
+  fixture.titles.set('destination', 'Destination');
+  const source = fixture.rows.get('first')!;
+  const secondId = 'opening';
+  source.roots.push(secondId);
+  source.nodes[secondId] = { kind: 'frame', title: 'Opening', children: [] };
+  source.frames[secondId] = { ...source.frames.frame!, frameId: secondId };
+  const signal = new AbortController().signal;
+  const read = async (id: string, readSignal = signal) => {
+    const opened = await readDesignWorkDocument((action, input) => fixture.executeNative(action, input), undefined, id, {}, { signal: readSignal });
+    return { ...opened, artifactId: id, title: fixture.titles.get(id) ?? id, revision: opened.artifact.revision };
+  };
+  const opened = await read('destination');
+  const { host } = await mount(opened.work, async (id, value) => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id === 'artifact.list') return { items: [{ artifactId: 'first', access: 'owner', filing: {},
+      header: { title: 'Launch kit', kind: DESIGN_WORK_ARTIFACT_KIND_V1 } }], nextCursor: null };
+    return fixture.invoke(id, value as Parameters<typeof fixture.invoke>[1]);
+  }, { opened, reopen: () => read('destination'), readTemplate: read });
+  const panel = await openInsertPanel(host, 'templates');
+  const tile = await vi.waitFor(() => {
+    const found = insertChoice(panel, 'Launch kit');
+    expect(found.disabled).toBe(false);
+    return found;
+  });
+  await act(async () => tile.click());
+  const press = choice === 'all frames' ? button(panel, 'Insert all 2')! : insertChoice(panel, 'Opening');
+  const revised = structuredClone(source);
+  revised.nodes.opening!.title = 'Revised opening';
+  fixture.advance('first', revised);
+  await act(async () => press.click());
+  const saved = fixture.rows.get('destination')!;
+  expect(Object.values(saved.nodes).map(node => node.title)).toEqual(
+    choice === 'all frames' ? ['Main', 'Main', 'Opening'] : ['Main', 'Opening']);
+});
+
 describe('A template put into the design', () => {
   it('goes back and forth with Undo and Redo like the layers added around it', async () => {
     const start = createPricingWork();
@@ -176,7 +216,7 @@ describe('A template put into the design', () => {
       }
       throw new Error(id);
     }, {
-      readTemplate: async () => ({ work: start }),
+      readTemplate: async () => ({ work: start, revision: { headerVersion: 1, bodyVersion: 1 } }),
       reopen: async () => ({ artifactId: 'work', revision: head(), title: 'Pricing', work: versions.at(-1)! }),
     });
     const layers = () => Object.keys(versions.at(-1)!.frames[frameId]!.layerTree.nodes).length;

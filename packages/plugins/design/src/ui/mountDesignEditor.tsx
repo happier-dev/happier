@@ -2845,13 +2845,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return [...rows.values()];
   }
 
-  async function insertTemplate(template: Readonly<{ id: string; label: string; frameIds?: readonly string[] }>, pageId: string | null) {
+  async function insertTemplate(template: Readonly<{ id: string; label: string; revision: ArtifactRevisionV1; frameIds?: readonly string[] }>, pageId: string | null) {
     let frameId: string | undefined;
     await enqueueReopeningMutation(async (refuse, snapshot) => {
       const before = repo ? undefined : artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
         ...mutationBasis(), parentId: pageId !== null && snapshot.nodes[pageId] ? pageId : null,
-        fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
+        fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, revision: template.revision, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
       }, options);
       if (awaitingApproval(result, 'template', refuse)) {
         if (!repo) await reopen(undefined, undefined, 'own-write');

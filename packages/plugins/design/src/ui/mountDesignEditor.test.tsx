@@ -6489,7 +6489,7 @@ describe('Studio editing commands', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, onStatus: status,
-            ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
+            ...(template ? { readTemplate: async () => ({ work: template, revision: { headerVersion: 1, bodyVersion: 1 } }) } : {}),
             ...(observeSaves ? {
                 sessionId: 'side-chat', accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
                 watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },

@@ -3855,7 +3855,7 @@ it('previews another design as a template, copies its frames through the frame A
   const frames = Object.keys(otherWork.frames);
   if (frames.length > 1) await act(async () => button(panel, `Insert all ${frames.length}`).click());
   expect(writes).toEqual([{ ref: { serverId: 'home', artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
-    parentId: expect.anything(), fromWork: { ref: { serverId: 'home', artifactId: 'launch' } } }]);
+    parentId: expect.anything(), fromWork: { ref: { serverId: 'home', artifactId: 'launch' }, revision: { headerVersion: 1, bodyVersion: 1 } } }]);
   const undo = await vi.waitFor(() => {
     const found = [...studio.root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Undo');
     expect(found).toBeDefined();

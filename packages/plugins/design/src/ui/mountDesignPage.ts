@@ -276,7 +276,10 @@ export async function mountDesignPage(context: RenderContext) {
             ? connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal }) : undefined;
         try {
             const unmount = mountDesignEditor({ ...baseEditor, ...input,
-                ...(signedInLink ? {} : { readTemplate: (id: string, readSignal: AbortSignal) => readDesignWorkDocument(executeAction, binary, id, {}, { signal: readSignal }) }),
+                ...(signedInLink ? {} : { readTemplate: async (id: string, readSignal: AbortSignal) => {
+                    const { artifact, work, media } = await readDesignWorkDocument(executeAction, binary, id, {}, { signal: readSignal });
+                    return { work, revision: artifact.revision, ...(media ? { media } : {}) };
+                } }),
                 ...(!isArtifact ? { chrome: designEditorChrome('app') } : {}),
                 ...(mountedRender ? { mountedRender } : {}),
             });
