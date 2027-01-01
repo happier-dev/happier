@@ -520,7 +520,7 @@ function DrawingLayer({ drawings, active, width, height, onStart, onLine, onWhol
 function SayIt(props: Readonly<{ part: string | undefined; audiences: readonly DesignBuiltAudience[]; busy: boolean; failure: string | null; older: Readonly<{ number: number; next: number; newest: number }> | undefined;
     onClose: () => void; onPrepare: (text: string, to: DesignBuiltAudience) => () => Promise<void>;
     onSend: (post: () => Promise<void>, to: DesignBuiltAudience) => Promise<void> }>) {
-    const [draft, setDraft] = useState<{ text: string; to: DesignBuiltAudience; post?: () => Promise<void> }>({
+    const [draft, setDraft] = useState<{ text: string; to: DesignBuiltAudience; commentPost?: () => Promise<void> }>({
         text: '', to: props.audiences[0] ?? 'design',
     });
     const { text, to } = draft;
@@ -529,9 +529,10 @@ function SayIt(props: Readonly<{ part: string | undefined; audiences: readonly D
     const send = () => {
         if (!text.trim() || props.busy) return;
         void props.onSend(async () => {
-            const post = draft.post ?? props.onPrepare(text, to);
+            const commentPost = agent ? undefined : draft.commentPost;
+            const post = commentPost ?? props.onPrepare(text, to);
             // Retry an unchanged comment with its original Action input and identity.
-            if (!agent && !draft.post) setDraft({ text, to, post });
+            if (!agent && !commentPost) setDraft({ ...draft, commentPost: post });
             await post();
         }, to);
     };
@@ -539,7 +540,7 @@ function SayIt(props: Readonly<{ part: string | undefined; audiences: readonly D
         onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); props.onClose(); } }}>
         <header><DesignIcon name="draw" size={15} /><b>{title}</b><span className="sp" />
             <button type="button" className="dce-ib" aria-label={say('plugins.design.built.takeBack', 'Take the drawing back')} onClick={props.onClose}><DesignIcon name="x" size={18} /></button></header>
-        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={(next) => { if (to !== next) setDraft({ text, to: next }); }}
+        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={(next) => { if (to !== next) setDraft({ ...draft, to: next }); }}
             options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['design', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]} /> : null}
         <div className="compose">
             <textarea rows={1} autoFocus value={text} readOnly={props.busy} aria-label={say('plugins.design.ui.whatShouldChange', 'What should change?')}

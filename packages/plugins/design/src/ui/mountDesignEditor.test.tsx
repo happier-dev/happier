@@ -5004,7 +5004,10 @@ describe('Studio tools on a brand-new Work', () => {
         expectScreen(2, 1440 / 900);
     });
 
-    it('lets a comment-only reader draw on an older Built and reopen its exact picture from Details', async () => {
+    it.each([
+        { reader: 'comment-only reader', switchAudience: false },
+        { reader: 'editor changing audience', switchAudience: true },
+    ])('retries a saved comment on an older Built as $reader and reopens its picture from Details', async ({ switchAudience }) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const lifetime = new AbortController();
         const ref = { serverId: 'home', artifactId: 'work' };
@@ -5071,7 +5074,7 @@ describe('Studio tools on a brand-new Work', () => {
             page = host;
             pageLifetime = new AbortController();
             const artifact = { artifactId: ref.artifactId, header: { kind: work.kind, title: 'Pricing' },
-                body: JSON.stringify(work), revision, access: 'view', ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
+                body: JSON.stringify(work), revision, access: switchAudience && accountId === 'reviewer' ? 'edit' : 'view', ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
             await act(() => mountDesignPageFixture({
                 surface: createSurfaceContextFixture({
                     accountScope: { serverId: ref.serverId, accountId },
@@ -5115,7 +5118,6 @@ describe('Studio tools on a brand-new Work', () => {
         const built = editor.querySelector('section[aria-label="Built 1"]')!;
         await press(built, 'mobile');
         await press(built, 'Draw on it');
-        expect(button(built, 'Repair')).toBeUndefined();
         const ink = built.querySelector<SVGSVGElement>('.dce-builtink.on')!;
         vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 900));
         const pointer = (kind: string, x: number, y: number) => act(async () => {
@@ -5124,11 +5126,19 @@ describe('Studio tools on a brand-new Work', () => {
         await pointer('pointerdown', 720, 90);
         await pointer('pointermove', 864, 180);
         await pointer('pointerup', 864, 180);
+        if (switchAudience) await press(built, 'Comment on design');
+        else expect(button(built, 'Repair')).toBeUndefined();
         await act(async () => type(built.querySelector('textarea'), 'The basket covers the price'));
         await press(built, 'Comment');
         expect(discussions.list(ref.artifactId).discussions).toHaveLength(1);
         expect(built.querySelector('textarea')?.value).toBe('The basket covers the price');
+        if (switchAudience) {
+            await press(built, 'Tell the agent');
+            expect(button(built, 'Repair')).toBeDefined();
+            await press(built, 'Comment on design');
+        }
         await press(built, 'Comment');
+        expect(discussions.list(ref.artifactId).discussions).toHaveLength(1);
         expect(discussions.list(ref.artifactId).discussions).toMatchObject([{ firstMessage: { content: { canvasBuildPicture: {
             number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }, { x: 0.6, y: 0.2 }]],
         } } } }]);
