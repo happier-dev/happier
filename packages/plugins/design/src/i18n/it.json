@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "Il design di questa anteprima non è più disponibile.",
   "plugins.design.failure.design_renderer_unavailable": "Su questa macchina non è possibile eseguire il rendering dei design.",
   "plugins.design.failure.design_repo_file_invalid": "Questo file di design nel repository non può essere letto.",
+  "plugins.design.failure.design_repo_folder_taken": "Questa cartella contiene già un design. Scegli un altro nome.",
   "plugins.design.failure.design_source_approval_required": "Approva questa richiesta per continuare.",
   "plugins.design.failure.design_source_unavailable": "L’immagine o la cartella selezionata non è disponibile su questa macchina.",
   "plugins.design.failure.design_template_invalid_values": "Un valore di queste righe non può essere usato.",

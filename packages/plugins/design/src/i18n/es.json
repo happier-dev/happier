@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "El diseño de esta vista previa ya no está disponible.",
   "plugins.design.failure.design_renderer_unavailable": "Los diseños no se pueden renderizar en esta máquina.",
   "plugins.design.failure.design_repo_file_invalid": "Este archivo de diseño del repositorio no se puede leer.",
+  "plugins.design.failure.design_repo_folder_taken": "Esta carpeta ya tiene un diseño. Elige otro nombre.",
   "plugins.design.failure.design_source_approval_required": "Aprueba esta solicitud para continuar.",
   "plugins.design.failure.design_source_unavailable": "La imagen o carpeta seleccionada no está disponible en esta máquina.",
   "plugins.design.failure.design_template_invalid_values": "Un valor de estas filas no se puede usar.",

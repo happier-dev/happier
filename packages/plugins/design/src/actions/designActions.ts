@@ -3,7 +3,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
@@ -120,7 +120,9 @@ async function executeRepoAction(context: WorkActionContext, localId: typeof ids
     } catch (error) {
         if (isPluginError(error) && (error.code === 'machine_offline' || error.code === 'machine_unreachable')) {
             throw new PluginError({ ...error.data, code: 'source_unavailable',
-                message: 'Open this Project on the Machine with this checkout.' });
+                message: 'Open this Project on the Machine with this checkout.',
+                // The App can refuse an offline Machine by its code alone.
+                failureCause: projectActionFailureCauseV1(error, 'machine.rpc') });
         }
         throw error;
     }

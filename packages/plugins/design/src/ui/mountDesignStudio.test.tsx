@@ -2905,6 +2905,35 @@ it('keeps the repo draft available to copy when checkout write admission refuses
   expect(repoHeadline(studio.root).hasAttribute('contenteditable')).toBe(false);
 });
 
+it.each([
+  ['the Machine is offline', 'North laptop is offline.'],
+  ['the checkout is not open on the Machine', 'Open this Project on the Machine with this checkout.'],
+] as const)('says why a checkout edit was not saved when %s', async (cause, words) => {
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: { worktreeEnvironment: {
+    readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => undefined } } });
+  const actions = { async execute(id: string | { localId: string }, input: JsonValue) {
+    // The App refuses a Machine it knows to be offline with the code alone.
+    if (cause === 'the Machine is offline') throw new PluginError({ code: 'machine_unreachable', message: 'machine_unreachable' });
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: 'designer' } });
+  } } as ActionsService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const studio = await mountStudio({ subPath: REPO_PATH, launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout: {
+    serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/projects/pricing', machineName: 'North laptop',
+  } } },
+  presentActionFailure: async failure => ({ reason: failure.ok ? '' : failure.message ?? 'Request failed.', nextStep: null, technicalDetails: [] }),
+  async workAction(id, input) {
+    if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('From Git', 58), '1');
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    return account.invokeAction(id, input as JsonValue, { surface: 'ui', accountScope: { serverId: 'home', accountId: 'designer' } });
+  } });
+  await setRepoHeadline(studio.root, 'Unsaved headline');
+  await vi.waitFor(() => expect(studio.root.querySelector('.dce-repo-notice strong')?.textContent).toBe(words));
+  expect(studio.root.querySelector('.dce-repo-notice')?.textContent).toContain('Your draft is still here.');
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved headline');
+});
+
 it('copies the visible checkout after its first offline Refresh, then refreshes on reconnect', async () => {
   let offline = false;
   let reads = 0;
@@ -3252,8 +3281,14 @@ it.each(['its Project', 'Design Home', 'its Project after a failed save'] as con
   expect(repoHeadline(studio.root).textContent).toBe('Repository copy');
 });
 
-it('shows a stopped copy in the repository form and keeps the folder name', async () => {
-  const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree' };
+it.each([
+  ['a stopped copy', { code: 'cancelled',
+    failureCause: { phase: 'dispatch', errorClass: 'AbortError', errorCode: null, httpStatus: null } }, 'The request was cancelled.'],
+  ['a copy to an offline Machine', { code: 'source_unavailable', message: 'Open this Project on the Machine with this checkout.',
+    failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_unreachable', httpStatus: null } }, 'North laptop is offline.'],
+] as const)('shows %s in the repository form and keeps the folder name', async (_case, refusal, words) => {
+  const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree',
+    machineName: 'North laptop' };
   const completion = Promise.withResolvers<JsonValue>();
   const studio = await mountStudio({
     subPath: 'work/scratch',
@@ -3276,12 +3311,10 @@ it('shows a stopped copy in the repository form and keeps the folder name', asyn
   folder.value = 'new-pricing';
   await act(async () => button(form, 'Save copy').click());
   expect(button(form, 'Saving…').disabled).toBe(true);
-  await act(async () => completion.reject(new PluginError({ code: 'cancelled',
-    failureCause: { phase: 'dispatch', errorClass: 'AbortError', errorCode: null, httpStatus: null },
-  })));
+  await act(async () => completion.reject(new PluginError(refusal)));
   expect(folder.value).toBe('new-pricing');
   expect(button(form, 'Save copy').disabled).toBe(false);
-  expect(form.querySelector('[role="alert"]')?.textContent).toBe('The request was cancelled.');
+  expect(form.querySelector('[role="alert"]')?.textContent).toBe(words);
   expect(studio.replacePageLocation).not.toHaveBeenCalled();
 });
 

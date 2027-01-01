@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "Le design de cet aperçu n’est plus disponible.",
   "plugins.design.failure.design_renderer_unavailable": "Les designs ne peuvent pas être générés sur cette machine.",
   "plugins.design.failure.design_repo_file_invalid": "Ce fichier de design du dépôt ne peut pas être lu.",
+  "plugins.design.failure.design_repo_folder_taken": "Ce dossier contient déjà un design. Choisis un autre nom.",
   "plugins.design.failure.design_source_approval_required": "Approuve cette demande pour continuer.",
   "plugins.design.failure.design_source_unavailable": "L’image ou le dossier sélectionné n’est pas disponible sur cette machine.",
   "plugins.design.failure.design_template_invalid_values": "Une valeur de ces lignes ne peut pas être utilisée.",

@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "El disseny d’aquesta previsualització ja no està disponible.",
   "plugins.design.failure.design_renderer_unavailable": "Els dissenys no es poden representar en aquesta màquina.",
   "plugins.design.failure.design_repo_file_invalid": "Aquest fitxer de disseny del repositori no es pot llegir.",
+  "plugins.design.failure.design_repo_folder_taken": "Aquesta carpeta ja té un disseny. Tria un altre nom.",
   "plugins.design.failure.design_source_approval_required": "Aprova aquesta sol·licitud per continuar.",
   "plugins.design.failure.design_source_unavailable": "La imatge o la carpeta seleccionada no està disponible en aquesta màquina.",
   "plugins.design.failure.design_template_invalid_values": "Un valor d’aquestes files no es pot fer servir.",

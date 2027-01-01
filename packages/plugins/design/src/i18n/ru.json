@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "Дизайн, на котором основан этот предпросмотр, больше недоступен.",
   "plugins.design.failure.design_renderer_unavailable": "На этой машине нельзя выполнить рендеринг дизайна.",
   "plugins.design.failure.design_repo_file_invalid": "Этот файл дизайна в репозитории не удаётся прочитать.",
+  "plugins.design.failure.design_repo_folder_taken": "В этой папке уже есть дизайн. Выберите другое имя.",
   "plugins.design.failure.design_source_approval_required": "Одобрите этот запрос, чтобы продолжить.",
   "plugins.design.failure.design_source_unavailable": "Выбранное изображение или папка недоступны на этой машине.",
   "plugins.design.failure.design_template_invalid_values": "Одно из значений в этих строках нельзя использовать.",

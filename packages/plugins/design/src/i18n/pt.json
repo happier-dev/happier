@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "O design desta prévia não está mais disponível.",
   "plugins.design.failure.design_renderer_unavailable": "Não é possível renderizar designs nesta máquina.",
   "plugins.design.failure.design_repo_file_invalid": "Não é possível ler este arquivo de design do repositório.",
+  "plugins.design.failure.design_repo_folder_taken": "Esta pasta já tem um design. Escolha outro nome.",
   "plugins.design.failure.design_source_approval_required": "Aprove esta solicitação para continuar.",
   "plugins.design.failure.design_source_unavailable": "A imagem ou pasta selecionada não está disponível nesta máquina.",
   "plugins.design.failure.design_template_invalid_values": "Um valor nestas linhas não pode ser usado.",

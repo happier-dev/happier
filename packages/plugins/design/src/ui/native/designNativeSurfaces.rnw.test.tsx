@@ -2394,13 +2394,13 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).not.toContain('Older Work');
   });
 
-  it('keeps Account Works usable when the selected checkout is offline', async () => {
+  it.each(['machine_offline', 'machine_unreachable'])('keeps Account Works usable when the selected checkout answers %s', async errorCode => {
     const namedTarget = { ...target, checkoutMachineName: 'North laptop' };
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
         throw new PluginError({
-          code: 'source_unavailable',
-          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+          code: 'source_unavailable', message: 'Open this Project on the Machine with this checkout.',
+          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode, httpStatus: null },
         });
       },
     }), { target: namedTarget });

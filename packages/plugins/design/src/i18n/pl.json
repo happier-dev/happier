@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "Projekt, z którego pochodzi ten podgląd, nie jest już dostępny.",
   "plugins.design.failure.design_renderer_unavailable": "Na tej maszynie nie można renderować projektów.",
   "plugins.design.failure.design_repo_file_invalid": "Tego pliku projektu w repozytorium nie można odczytać.",
+  "plugins.design.failure.design_repo_folder_taken": "W tym folderze jest już projekt. Wybierz inną nazwę.",
   "plugins.design.failure.design_source_approval_required": "Zatwierdź tę prośbę, aby kontynuować.",
   "plugins.design.failure.design_source_unavailable": "Wybrany obraz lub folder jest niedostępny na tej maszynie.",
   "plugins.design.failure.design_template_invalid_values": "Jednej z wartości w tych wierszach nie można użyć.",

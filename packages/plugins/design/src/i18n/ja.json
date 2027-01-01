@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "このプレビューの元のデザインはもう利用できません。",
   "plugins.design.failure.design_renderer_unavailable": "このマシンではデザインをレンダリングできません。",
   "plugins.design.failure.design_repo_file_invalid": "リポジトリ内のこのデザインファイルを読み取れません。",
+  "plugins.design.failure.design_repo_folder_taken": "このフォルダーにはすでにデザインがあります。別の名前を選んでください。",
   "plugins.design.failure.design_source_approval_required": "続けるには、このリクエストを承認してください。",
   "plugins.design.failure.design_source_unavailable": "選択した画像またはフォルダーは、このマシンでは利用できません。",
   "plugins.design.failure.design_template_invalid_values": "これらの行に使えない値があります。",

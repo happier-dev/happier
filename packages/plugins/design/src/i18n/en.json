@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "The design behind this preview is no longer available.",
   "plugins.design.failure.design_renderer_unavailable": "Designs can’t be rendered on this Machine.",
   "plugins.design.failure.design_repo_file_invalid": "This design file in the repository can’t be read.",
+  "plugins.design.failure.design_repo_folder_taken": "This folder already has a design. Choose another name.",
   "plugins.design.failure.design_source_approval_required": "Approve this request to continue.",
   "plugins.design.failure.design_source_unavailable": "The selected image or folder isn’t available on this Machine.",
   "plugins.design.failure.design_template_invalid_values": "A value in these rows can’t be used.",

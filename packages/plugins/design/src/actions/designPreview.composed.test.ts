@@ -609,7 +609,7 @@ it('round-trips an independent Account Work with its media and saves an agent ed
             await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
                 .resolves.toMatchObject({ ref: repoRef, repoSaveBasis: { manifestHash: expect.any(String) } });
             await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
-                .rejects.toMatchObject({ code: 'version_mismatch' });
+                .rejects.toMatchObject({ code: 'design_repo_folder_taken', message: 'This folder already has a design. Choose another name.' });
             const result = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context);
             const [[artifactId, artifact]] = [...created.entries()];
             expect(result).toMatchObject({ ref: { artifactId, serverId: accountScope.serverId } });

@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "此预览对应的设计已不可用。",
   "plugins.design.failure.design_renderer_unavailable": "此机器无法渲染设计。",
   "plugins.design.failure.design_repo_file_invalid": "无法读取仓库中的此设计文件。",
+  "plugins.design.failure.design_repo_folder_taken": "此文件夹中已有设计。请选择其他名称。",
   "plugins.design.failure.design_source_approval_required": "请批准此请求以继续。",
   "plugins.design.failure.design_source_unavailable": "所选图片或文件夹在此机器上不可用。",
   "plugins.design.failure.design_template_invalid_values": "这些行中有一个值无法使用。",

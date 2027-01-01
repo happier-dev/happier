@@ -351,7 +351,7 @@ export async function copyDesignWorkToRepo(checkout: DesignRepoCheckout, input: 
     const write = writer(checkout);
     const discoveryPaths = sourceSystem ? [] : ['DESIGN.md', 'tokens.css'];
     const [existing, designMd, tokensCss] = await checkout.readFiles([ref.path, ...discoveryPaths]);
-    if (existing !== undefined) conflict(DESIGN_REPO_MANIFEST);
+    if (existing !== undefined) fail('design_repo_folder_taken', 'This folder already has a design. Choose another name.');
     const folder = folderPath(ref);
     const frames = createDesignRepoFrameEntries(work.frames);
     const { assets, fontFaces, pending } = planAssets(work, media);

@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "此預覽對應的設計已無法使用。",
   "plugins.design.failure.design_renderer_unavailable": "此機器無法轉譯設計。",
   "plugins.design.failure.design_repo_file_invalid": "無法讀取存放庫中的此設計檔案。",
+  "plugins.design.failure.design_repo_folder_taken": "此資料夾中已有設計。請選擇其他名稱。",
   "plugins.design.failure.design_source_approval_required": "請核准此要求以繼續。",
   "plugins.design.failure.design_source_unavailable": "所選圖片或資料夾在此機器上無法使用。",
   "plugins.design.failure.design_template_invalid_values": "這些列中有一個值無法使用。",

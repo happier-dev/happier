@@ -369,9 +369,9 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-history-frames figure{margin:0;display:flex;flex-direction:column;gap:6px}
 .dce-history-frames figcaption{display:flex;gap:6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
 .dce-history-frames figcaption b{font-weight:var(--dce-semi);color:var(--dce-text)}
-.dce-history-bar{left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;height:44px;max-width:calc(100% - 32px);padding:0 6px 0 16px;border-radius:22px;font-size:var(--dce-body-size);white-space:nowrap}
+.dce-history-bar{left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;height:44px;max-width:calc(100% - 16px);padding:0 6px 0 16px;border-radius:22px;font-size:var(--dce-body-size);white-space:nowrap}
 .dce-history-bar b{font-weight:var(--dce-semi)}
-.dce-history-bar .by{min-width:0;margin-right:16px;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text2)}
+.dce-history-bar .by{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dce-text2)}
 .dce-history-bar .dce-btn{height:32px;border-radius:16px;flex:none}
 .dce-history-at{right:12px;top:var(--dce-touch-top,72px);display:flex;align-items:center;height:36px;padding:0 14px;border-radius:18px;font-size:var(--dce-body-size);font-weight:var(--dce-medium)}
 .dce-history-foot{position:sticky;bottom:0;z-index:2;padding:12px 0 calc(12px + env(safe-area-inset-bottom,0px));background:var(--dce-float)}

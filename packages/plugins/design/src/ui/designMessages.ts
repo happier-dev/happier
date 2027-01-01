@@ -21,10 +21,12 @@ function isUnreachableAccountStorage(cause: PluginError): boolean {
     return cause.code === 'plugin_account_storage_unavailable' && cause.data.retryable === true;
 }
 
+const MACHINE_NOT_REACHED = new Set<unknown>(['machine_offline', 'machine_unreachable']);
+
 /** The repository action preserves the Machine's reason when its source becomes unavailable. */
 export function isDesignCheckoutOffline(cause: unknown): boolean {
-    return isPluginError(cause) && (cause.code === 'machine_offline'
-        || (cause.code === 'source_unavailable' && cause.data.failureCause?.errorCode === 'machine_offline'));
+    return isPluginError(cause) && MACHINE_NOT_REACHED.has(
+        cause.code === 'source_unavailable' ? cause.data.failureCause?.errorCode : cause.code);
 }
 
 export function designCheckoutOfflineMessage(machineName?: string): string {

@@ -2175,6 +2175,7 @@
   "plugins.design.failure.design_preview_source_unavailable": "Das Design hinter dieser Vorschau ist nicht mehr verfügbar.",
   "plugins.design.failure.design_renderer_unavailable": "Auf diesem Rechner können keine Designs gerendert werden.",
   "plugins.design.failure.design_repo_file_invalid": "Diese Designdatei im Repository kann nicht gelesen werden.",
+  "plugins.design.failure.design_repo_folder_taken": "In diesem Ordner liegt schon ein Design. Wähle einen anderen Namen.",
   "plugins.design.failure.design_source_approval_required": "Genehmige diese Anfrage, um fortzufahren.",
   "plugins.design.failure.design_source_unavailable": "Das ausgewählte Bild oder der Ordner ist auf diesem Rechner nicht verfügbar.",
   "plugins.design.failure.design_template_invalid_values": "Ein Wert in diesen Zeilen kann nicht verwendet werden.",

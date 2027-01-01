@@ -2150,8 +2150,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } catch (error) {
       if (copyingToRepo !== 'saving') throw error;
       if (root && !input.signal.aborted) {
-        copyToRepoError = await failureText(error, say('plugins.design.ui.theEditCouldNotBe', 'The edit could not be saved to the checkout.'),
-          input.presentFailure, input.signal);
+        copyToRepoError = isDesignCheckoutOffline(error) ? designCheckoutOfflineMessage(copyCheckout?.machineName)
+          : await failureText(error, say('plugins.design.ui.theEditCouldNotBe', 'The edit could not be saved to the checkout.'),
+            input.presentFailure, input.signal);
       }
     } finally {
       if (copyingToRepo === 'saving') copyingToRepo = 'editing';

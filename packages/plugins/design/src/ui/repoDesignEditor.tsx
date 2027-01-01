@@ -247,7 +247,7 @@ export function RepoDesignEditorNotice(props: Readonly<{
   </aside>;
 }
 
-export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'machineId'>>;
+export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'machineId'> & { machineName?: string | undefined }>;
 
 /** The folder a design's name suggests; the person can type another. */
 const repoFolderName = (title: string) => title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '');
