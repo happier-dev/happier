@@ -11,9 +11,11 @@ import {
 import type { ExternalSessionTerminalFollowProjectionAdmission } from '@/session/external/terminalFollowProjection';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
+import { SessionTranscriptBirthUncommittedError } from '@/api/session/transcriptPort';
 import {
     createTerminalTranscriptFollowFailureCause,
     TERMINAL_FOLLOW_HOME_UNAVAILABLE_CODE,
+    TERMINAL_FOLLOW_JOIN_ENDED_CODE,
     type HostTerminalTranscriptFollowBinding,
     type HostTerminalTranscriptFollowBindResult,
     type HostTerminalTranscriptFollowService,
@@ -158,6 +160,7 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                                 ...(request.waitForHome ? { waitForHome: request.waitForHome,
                                     onWaitingForHome: () => { homeUnavailable = true; } } : {}) });
                         } catch (error) {
+                            if (error instanceof SessionTranscriptBirthUncommittedError) return null;
                             homeUnavailable = isRetryableHomeOperationError(error);
                             throw error;
                         }
@@ -177,6 +180,10 @@ export function createHostTerminalTranscriptFollowService(params: Readonly<{
                     throw terminalFollowFailure('plugin_external_follow_resync_required', 'Committed transcript baseline exceeded admission');
                 }
                 const committedBaseline = baselineResult.value;
+                if (committedBaseline === null) {
+                    bindingAbort.abort();
+                    return unavailable(TERMINAL_FOLLOW_JOIN_ENDED_CODE);
+                }
                 if (!committedBaseline.complete) {
                     throw terminalFollowFailure('plugin_external_follow_unavailable', 'Committed transcript baseline is incomplete');
                 }

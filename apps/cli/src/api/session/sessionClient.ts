@@ -147,7 +147,7 @@ import { observeSessionFollowHumanInputCommit, prepareSessionFollowHumanInputMet
 import type { SendAgentSessionMediaCommittedRequest } from './client/transcript/sessionMediaBridge';
 import type { SessionStructuredInputAdmissionPolicyV1 } from '@/session/services/admitSessionStructuredInputV1';
 import type { EphemeralSendOutcome } from './client/transcript/ephemeralSendOutcome';
-import type { CommittedTranscriptMessageOptions, CommittedTranscriptUserMessageOptions } from './transcriptPort';
+import { SessionTranscriptBirthUncommittedError, type CommittedTranscriptMessageOptions, type CommittedTranscriptUserMessageOptions } from './transcriptPort';
 import type { TurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshot';
 import { createTurnAssistantTextSnapshotStore } from './turns/assistantTextSnapshotStore';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -4523,6 +4523,18 @@ export class ApiSessionClient extends EventEmitter {
         waitForHome?: AbortSignal;
         onWaitingForHome?: () => void;
     }) {
+        if (this.sessionBirth) {
+            // Daemon adoption can finish while the Home create is still in flight.
+            const terminalLifetime = opts?.waitForHome;
+            const callerSignal = opts?.signal;
+            const signal = terminalLifetime && callerSignal
+                ? AbortSignal.any([terminalLifetime, callerSignal]) : terminalLifetime ?? callerSignal;
+            const committed = await raceWithAbort(this.sessionBirth.ready, signal).catch(error => {
+                if (!terminalLifetime?.aborted || callerSignal?.aborted) throw error;
+                return false;
+            });
+            if (!committed) throw new SessionTranscriptBirthUncommittedError();
+        }
         const request = async () => await this.runSessionRequest(async () => fetchCommittedTranscriptLocalIdBaseline({
             token: this.token, sessionId: this.sessionId, ...this.getTranscriptQueryContext(),
             localIds: getSessionCommittedTranscriptLocalIds(this),
