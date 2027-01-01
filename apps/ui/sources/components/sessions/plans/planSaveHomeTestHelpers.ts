@@ -86,7 +86,9 @@ export async function installShippedTriage(copyJob: (input: PluginJsonValueV2, c
 }
 
 /** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */
-export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages, route }: {
+export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false, readSession, readMessages, route,
+    serverUrl = 'https://plan-save.test', serverIdentityId = 'srv_plan_save' }: {
+    serverUrl?: string; serverIdentityId?: string;
     route?: (request: ServedHomeRequest) => Promise<Response | undefined>;
     versioned?: boolean; rejectChatWrite?: boolean; readSession?: () => Promise<Response>; readMessages?: () => Promise<Response>;
 } = {}) {
@@ -121,7 +123,7 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
         return deliver ? await deliver(response) : response;
     };
     const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', ...(route ? { serverIdentityId: 'srv_plan_save' } : {}), currentAccount: true }],
+        homes: [{ key: 'home', serverUrl, accountId: 'owner', ...(route ? { serverIdentityId } : {}), currentAccount: true }],
         async route(request) {
             const other = await route?.(request);
             if (other) return other;
@@ -261,7 +263,7 @@ export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = f
             },
             list: async () => [...rows.values()].map(row => ({ key: row.key, version: row.version, value: readPlain(row).v })),
             mutate: async (mutations: readonly { key: string; version: number; value: unknown }[]) => {
-                const response = await served.fetch(new URL('/v1/kv', 'https://plan-save.test'), {
+                const response = await served.fetch(new URL('/v1/kv', serverUrl), {
                     method: 'POST', body: JSON.stringify({ mutations: mutations.map(({ key, version, value }) =>
                         ({ key, version, value: value === null ? null : encodePlain({ t: 'plain', v: value }) })) }),
                 });

@@ -854,7 +854,16 @@ export function createTodoItemV1(input: TodoCreateInputV1, now: number, complete
 export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
   const { assignee, ...fields } = TodoItemPatchV1Schema.parse(patch);
-  fields.owner = responsibleFromInput(assignee, fields.owner);
+  if (assignee?.kind === 'bot') {
+    const state = resolveTodoStateV1(updated);
+    if ((updated.group && updated.assignee?.kind === 'session') || updated.attemptBinding !== undefined
+      || state === 'ready_for_review' || isTodoBlockerFinishedV1(state)) {
+      throw new TodoSessionLinkErrorV1('invalid_input');
+    }
+    updated.assignee = assignee;
+  } else {
+    fields.owner = responsibleFromInput(assignee, fields.owner);
+  }
   if (typeof fields.howTested === 'string') fields.howTested = fields.howTested.trim() || null;
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;

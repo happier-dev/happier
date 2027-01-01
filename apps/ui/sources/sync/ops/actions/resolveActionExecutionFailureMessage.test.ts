@@ -33,6 +33,11 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('says that a plugin failed to start when its daemon module could not load', () => {
+        const code = 'plugin_daemon_module_load_failed';
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback'))
+            .toBe(t('errors.nativePluginStartFailed'));
+    });
     it.each([
         ['prompt_doc_wrong_kind', 'runs.runDetails.documentWrongKind'],
         ['prompt_doc_not_found', 'runs.runDetails.documentNotFound'],

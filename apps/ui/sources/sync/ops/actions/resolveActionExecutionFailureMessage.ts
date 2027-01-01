@@ -165,6 +165,7 @@ export function describeMachineNativeFailureCode(code: unknown, details?: unknow
         case 'native_check_unavailable': return t('errors.machineNativeCheckUnavailable');
         case 'native_check_unsupported': return t('errors.machineNativeCheckUnsupported');
         case 'native_effect_failed': return t('errors.machineNativeEffectFailed');
+        case 'plugin_daemon_module_load_failed':
         case 'native_adapter_activation_failed': return t('errors.nativePluginStartFailed');
         case 'native_adapter_unavailable': return t('errors.nativePluginUnavailable');
         case 'native_adapter_unsupported': return t('errors.nativePluginUnsupported');

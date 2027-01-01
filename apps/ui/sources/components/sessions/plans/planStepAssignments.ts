@@ -13,7 +13,7 @@ export type PlanStepAssignments = ReadonlyMap<string, PlanStepAssignment>;
 
 export type SavedPlanStepAssignment =
     | Readonly<{ kind: 'asked' | 'person'; accountId: string }>
-    | Readonly<{ kind: 'session' | 'returned'; sessionId: string }>;
+    | Readonly<{ kind: 'session' | 'returned' | 'bot'; sessionId: string }>;
 
 export type PlanStepFailure = Pick<ActionExecuteFailure, 'error' | 'details' | 'failureCause'>;
 

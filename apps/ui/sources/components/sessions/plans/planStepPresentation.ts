@@ -46,8 +46,12 @@ export function readPlanStepAssignment({ who, assignment, retryAssignment }: Pla
     if (!who || !('name' in who)) return null;
     const { name } = who;
     const person = who.kind === 'person';
-    if (!assignment) return person && retryAssignment
-        ? { failed: false, words: t('session.planOutput.stepNotAsked', { name }) } : null;
+    if (!assignment) {
+        if (!retryAssignment) return null;
+        if (person) return { failed: false, words: t('session.planOutput.stepNotAsked', { name }) };
+        if (who.kind === 'bot') return { failed: false, words: name };
+        return null;
+    }
     switch (assignment.kind) {
         case 'given': return person && who.self ? null
             : { failed: false, words: t(person && !assignment.held ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };

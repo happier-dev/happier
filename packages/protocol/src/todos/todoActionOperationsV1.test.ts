@@ -660,10 +660,11 @@ describe('Internal Task Action revisions', () => {
     expect(rows.has('todo.new-job')).toBe(false);
   });
 
-  it('allows shared Task edits while refusing a limit edit from a recipient', async () => {
+  it('allows shared Task edits while keeping limits and Bot picks with the owner', async () => {
     const { port } = planGraphFixture();
     const scope = { serverId: 'home', accountId: 'recipient' };
-    const job = createTodoItemV1({ id: 'job', title: 'Shared job', group: true }, 1);
+    const job = { ...createTodoItemV1({ id: 'job', title: 'Shared job', group: true }, 1),
+      assignee: { kind: 'bot', botId: 'owner-bot' } as const };
     let resource: TaskResourceV1 = { ownerAccountId: 'owner', taskId: job.id, version: 1, access: 'edit',
       encryptionMode: 'plain', content: { t: 'plain', v: job }, encryptedDataKey: null };
     const edit = (fields: object) => executeInternalTaskAction({ actionId: 'tasks.internal.edit', scope, port, createId: () => 'unused',
@@ -680,7 +681,11 @@ describe('Internal Task Action revisions', () => {
           openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
       },
     });
-    expect(await edit({ title: 'Edited by a recipient' })).toMatchObject({ status: 'applied', todo: { title: 'Edited by a recipient' } });
+    const edited = await edit({ title: 'Edited by a recipient' });
+    expect(edited).toMatchObject({ status: 'applied', todo: { title: 'Edited by a recipient' } });
+    expect(edited).not.toHaveProperty('todo.assignee');
+    expect(await edit({ assignee: { kind: 'bot', botId: 'recipient-bot' } }))
+      .toEqual({ status: 'refused', reason: 'task_not_found' });
     expect(await edit({ workSpendingLimit: {
       amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
     } })).toEqual({ status: 'refused', reason: 'task_not_found' });
@@ -2747,6 +2752,28 @@ describe('Internal Task Action revisions', () => {
     const person = createTodoItemV1({ id: 'owned', title: 'Queue item', assignee: { kind: 'person', accountId: 'mara' } }, 1);
     expect(person.owner).toBe('mara');
     expect(person.assignee).toBeUndefined();
+  });
+
+  it('records a picked Bot without taking the Task or replacing a worker', async () => {
+    const { port, current, transition, attempt } = linkedTaskFixture();
+    const base = { scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused' };
+    const assignee = { kind: 'bot', botId: 'picked-bot' };
+    const edit = (expectedVersion: number) => executeInternalTaskAction({ ...base, actionId: 'tasks.internal.edit',
+      input: { taskId: 'task', expectedVersion, fields: { assignee } },
+    });
+    const working = current();
+    await expect(edit(1)).resolves.toMatchObject({ status: 'refused' });
+    expect(current()).toEqual(working);
+    await expect(transition(1, 'unstarted', { kind: 'release', attemptBinding: attempt }))
+      .resolves.toMatchObject({ status: 'applied', todo: { version: 2 } });
+    await expect(edit(2)).resolves.toMatchObject({ status: 'applied', todo: { version: 3, state: 'unstarted', assignee } });
+    const saved = current().todo;
+    expect(saved).toMatchObject({ assignee, state: 'unstarted' });
+    expect(saved).not.toHaveProperty('attemptBinding');
+    expect(saved).not.toHaveProperty('owner');
+    const botAttempt = { sessionId: assignee.botId };
+    await expect(transition(3, 'started', { kind: 'take', attemptBinding: botAttempt }, botAttempt))
+      .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: botAttempt, assignee: { kind: 'session', sessionId: assignee.botId } } });
   });
 
   it('keeps an exact review-pending replacement blocked when a predecessor is unreadable', async () => {

@@ -14,7 +14,7 @@ import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/a
 import { readTodoClaimedSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { TriageTaskCreationDestinationV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -40,7 +40,7 @@ import { isPlanBotSession, startSavedPlanBotStep } from './startSavedPlanBotStep
 import { buildPlanChangeRoute, isPlanChangeSourceKind } from './planChangeRoute';
 import { projectPlanVersionPicture } from './planVersionPicture';
 import { usePlanInputDelivery } from './useNativePlanTaskLinks';
-import { giveSavedPlanStep, type PlanStepAssignmentResult, type PlanStepAssignments, type SavedPlanStepAssignment } from './planStepAssignments';
+import { giveSavedPlanStep, type PlanStepAssignment, type PlanStepAssignmentResult, type PlanStepAssignments, type SavedPlanStepAssignment } from './planStepAssignments';
 import { usePlanTrackerPress } from './usePlanTrackerPress';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
@@ -360,7 +360,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             }
             return { ...presented, savedAssignments,
                 hasWorkToStart: answered || kind === 'session_work' ? undefined : selected.some(todo =>
-                    !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) };
+                    !isPlanStepSettled(todo) && !outside.has(todo.id) && assignments.get(todo.id)?.kind !== 'bot' && !readOtherPlanStepClaim(todo, sessionId)) };
         } catch {
             // An unreadable projection leaves the existing Start check available.
             return presented;
@@ -619,7 +619,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const runPlanTakes = React.useCallback(async (
         account: ServerAccountScopeLifetime, ownsSession: boolean, rows: SavedPlanTasks['tasks'],
         select: (outside: ReadonlySet<string>, settled: ReadonlySet<string>, otherClaim: boolean) => ReadonlySet<string> | undefined,
-        picks?: PlanStepAssignments, deferBots?: true,
+        picks?: ReadonlyMap<string, Pick<PlanStepAssignment, 'kind' | 'id'>>, deferBots?: true,
     ) => {
         const read = createFrontDoorActionExecute();
         const controller = new AbortController();
@@ -637,7 +637,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const sessions: ReadonlyMap<string, SessionPresentationSnapshotResult> = sessionIds.length
                 ? await readSessionPresentationSnapshotsBySessionId(account.scope, sessionIds, { isCurrent: account.isCurrent, signal })
                 : new Map();
-            const assignedElsewhere = new Set([...outside, ...holders.keys()]);
+            const assignedElsewhere = new Set([...outside, ...holders.keys(),
+                ...selected.filter(todo => todo.assignee?.kind === 'bot').map(todo => todo.id)]);
             const settled = new Set(selected.filter(isPlanStepSettled).map(todo => todo.id));
             // An unexpected claim still gets the existing Task-taken refusal if this press cannot proceed.
             const otherClaim = ownsSession && holderIds.some(holder => !isPlanBotSession(sessions.get(holder)));
@@ -647,7 +648,10 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const preferredMachineId = planSession?.kind === 'available'
                 ? readSharedSessionMachineId(planSession.session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(planSession.session))
                 : null;
-            const executeBotStart: Parameters<typeof startSavedPlanBotStep>[0] = async (input, signal) => {
+            const executeBotStart: Parameters<typeof startSavedPlanBotStep>[0] = async (action, input, signal) => {
+                if (action === INTERNAL_TASK_EDIT_ACTION_ID_V1) {
+                    return executeCaptured(account, action, input, { confirmed: true, retainEffectResult: true, signal });
+                }
                 const [{ captureLazyActionAccountContext }, { resolveUiAccountActionReceiverMachineId }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'),
                     import('@/sync/ops/actions/accountActionDeps'),
@@ -719,10 +723,19 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         }
     }, [executeCaptured, id, kind, offer, publish, sessionId]);
 
+    const retryBotId = (stepId: string) => {
+        const picked = offer.pressedAssignments?.get(stepId);
+        if (picked) return picked.kind === 'bot' ? picked.id : undefined;
+        const saved = offer.presented.savedAssignments?.get(stepId);
+        return saved?.kind === 'bot' ? saved.sessionId : undefined;
+    };
+
     const canRetryStepAssignment = (stepId: string) => {
         const { saved, stepAssignments } = offer.presented;
         if (!saved?.tasks.some(row => row.planTaskId === stepId)) return false;
         const result = stepAssignments?.get(stepId);
+        if (retryBotId(stepId)) return result?.kind === 'refused'
+            || (!result && offer.presented.savedAssignments?.get(stepId)?.kind === 'bot');
         return result?.kind === 'refused' || result?.kind === 'uncertain'
             || (!result && offer.pressedAssignments?.get(stepId)?.kind === 'person');
     };
@@ -732,10 +745,10 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         const saved = prior.saved;
         if (active.current !== offer || !binding || !isCurrent() || offer.pending || !saved || !canRetryStepAssignment(stepId)) return;
         const account = readServerAccountScopeOwnerLifetime(binding);
-        const pick = offer.pressedAssignments?.get(stepId);
-        if (pick?.kind === 'bot') {
+        const botId = retryBotId(stepId);
+        if (botId) {
             const work = runPlanTakes(account, false, saved.tasks.filter(row => row.planTaskId === stepId),
-                () => undefined, new Map([[stepId, pick]]));
+                () => undefined, new Map([[stepId, { kind: 'bot', id: botId }]]));
             offer.pending = work.then(() => saved).finally(() => { offer.pending = undefined; });
             await offer.pending;
             return;

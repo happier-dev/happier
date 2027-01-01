@@ -79,6 +79,9 @@ function readSavedPlanStepAssignment(todo: PlanStartTask, leadSessionId: string,
     if (todo.assignee?.kind === 'session') {
         return todo.assignee.sessionId === leadSessionId ? undefined : { kind: 'session', sessionId: todo.assignee.sessionId };
     }
+    if (todo.assignee?.kind === 'bot' && !isPlanStepSettled(todo)) {
+        return { kind: 'bot', sessionId: todo.assignee.botId };
+    }
     const linked = Object.values(todo.linkedSessions ?? {}).flatMap(({ session }) =>
         session && session.accountId === scope.accountId && session.sessionId !== leadSessionId
             && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? [session.sessionId] : []);

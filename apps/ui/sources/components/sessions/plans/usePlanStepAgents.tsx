@@ -79,12 +79,14 @@ export function usePlanStepAgents(
     const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map((step): PlanCardStep => {
         const task = byStep.get(step.id);
         if (!task) return step;
-        const picked = assignments.get(task.id);
         const saved = savedAssignments?.get(task.id);
+        const picked = assignments.get(task.id) ?? (saved?.kind === 'bot'
+            ? { kind: 'bot', id: saved.sessionId, name: titlesBySession.get(saved.sessionId) ?? t('common.unknown') } as const
+            : undefined);
         const assignment = taskSave?.stepAssignments?.get(task.id);
         const savedTaskId = (assignment || saved) && taskSave?.saved?.tasks.find(({ planTaskId }) => planTaskId === task.id)?.taskId;
         const taskPage = savedTaskId === undefined ? null : taskSave?.taskHref(savedTaskId);
-        if (saved && assignment?.kind !== 'refused' && assignment?.kind !== 'uncertain') {
+        if (saved && saved.kind !== 'bot' && assignment?.kind !== 'refused' && assignment?.kind !== 'uncertain') {
             if ('accountId' in saved) {
                 const self = saved.accountId === scope?.accountId;
                 const profile = profiles.get(saved.accountId)?.profile;

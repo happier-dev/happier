@@ -97,6 +97,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   const responsible = readTodoResponsibleAccountIdV1({ owner, assignee });
   const hiddenLead = requesterAccountId !== ownerAccountId && assignee?.kind === 'session'
     && (readTodoPlanOriginSessionIdV1(item.planOrigin) === assignee.sessionId || formerWorkers?.includes(digestTodoWorkerSessionIdV1(assignee.sessionId)));
+  const hiddenBot = requesterAccountId !== ownerAccountId && assignee?.kind === 'bot';
   // A replaced claim's bare, untitled link is a historical lookup hint, not a Session grant.
   const visibleLinks = linkedSessions === undefined ? undefined : Object.fromEntries(
     Object.entries(linkedSessions).filter(([, link]) => link.session !== undefined
@@ -110,7 +111,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
     ...(ownerAccountId === requesterAccountId && trackerCopyAttempt !== undefined ? { trackerCopyAttempt } : {}),
     ...(canSeeCompletedBy ? { completedBy } : {}),
     ...(responsible === undefined ? {} : { owner: responsible }),
-    ...(assignee === undefined || assignee.kind === 'person' || hiddenLead ? {} : { assignee }),
+    ...(assignee === undefined || assignee.kind === 'person' || hiddenLead || hiddenBot ? {} : { assignee }),
     ...(visibleLinks === undefined ? {} : { linkedSessions: visibleLinks }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
     ...(returnedRun === undefined ? {} : { runLink: returnedRun }),
@@ -1084,6 +1085,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         return { ok: true as const, todo: { ...existing, about: entryRef, updatedAt: now } };
       }
       if (editFields) {
+        if (editFields.assignee?.kind === 'bot' && args.scope.accountId !== ownerAccountId) {
+          return { ok: false as const, reason: 'task_not_found' };
+        }
         if (holdEdit === null && args.scope.accountId !== ownerAccountId
           && existing.workSpendingLimitReachedAt !== undefined && existing.hold?.at === existing.workSpendingLimitReachedAt) {
           return { ok: false as const, reason: 'task_not_found' };
