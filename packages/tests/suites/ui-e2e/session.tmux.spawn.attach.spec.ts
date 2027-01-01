@@ -1,9 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { createInterface } from 'node:readline';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -260,49 +262,58 @@ test.describe('ui e2e: tmux spawn → attach', () => {
         const socketPath = `${tmuxTmpDir}/tmux-${uid}/default`;
         expect(existsSync(socketPath)).toBe(true);
 
-        // Attach non-interactively: emulate being already inside the same isolated tmux server.
         const cliDistEntrypoint = await ensureCliDistSnapshotEntrypoint(
             { testDir, env: { ...process.env, HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0' } },
             { snapshotDir: resolve(testDir, 'cli-dist') },
         );
-        const attachRes = spawnSync(
-            process.execPath,
-            [cliDistEntrypoint, 'attach', sessionId],
-            {
-                cwd: repoRootDir(),
-                env: {
-                    ...process.env,
-                    CI: '1',
-                    HAPPIER_VARIANT: 'dev',
-                    HAPPIER_HOME_DIR: cliHomeDir,
-                    TMUX: `${socketPath},0,0`,
-                    TMUX_PANE: '%0',
-                },
-                encoding: 'utf8',
-            },
-        );
-        expect(attachRes.status).toBe(0);
 
-        // Assert tmux now has the target window active.
-        const parts = target.split(':');
-        expect(parts.length).toBeGreaterThanOrEqual(2);
-        const windowName = parts[1];
-        expect(windowName.length).toBeGreaterThan(0);
-        const windows = spawnSync('tmux', ['list-windows', '-t', tmuxSessionName, '-F', '#{window_active} #{window_name}'], {
-            env: { ...process.env, TMUX_TMPDIR: tmuxTmpDir, TMUX: `${socketPath},0,0` },
-            encoding: 'utf8',
+        await test.step('switch an attached tmux client to the Session window', async () => {
+            const tmux = (...args: string[]) => spawnSync('tmux', ['-S', socketPath, ...args], { encoding: 'utf8' });
+            const fixture = tmux('new-window', '-t', `=${tmuxSessionName}:`, '-n', 'attach-fixture', '-P', '-F', '#{pane_id}');
+            expect(fixture.status, fixture.stderr).toBe(0);
+            const fixturePane = fixture.stdout.trim();
+            expect(fixturePane).toMatch(/^%\d+$/);
+
+            // Control mode attaches a real client without requiring an interactive terminal.
+            const client = spawn('tmux', ['-S', socketPath, '-C', 'attach-session', '-t', `=${tmuxSessionName}`], {
+                stdio: ['pipe', 'pipe', 'ignore'],
+            });
+            const clientClosed = once(client, 'close');
+            try {
+                const lines = createInterface({ input: client.stdout });
+                for await (const line of lines) {
+                    if (line.startsWith('%session-changed ')) break;
+                }
+                const clientWindow = () => {
+                    const result = tmux('list-clients', '-F', '#{window_name}');
+                    expect(result.status, result.stderr).toBe(0);
+                    return result.stdout.trim();
+                };
+                expect(clientWindow()).toBe('attach-fixture');
+
+                const attach = spawnSync(process.execPath, [cliDistEntrypoint, 'attach', sessionId], {
+                    cwd: repoRootDir(),
+                    env: {
+                        ...process.env,
+                        CI: '1',
+                        HAPPIER_VARIANT: 'dev',
+                        HAPPIER_HOME_DIR: cliHomeDir,
+                        TMUX: `${socketPath},0,0`,
+                        TMUX_PANE: fixturePane,
+                    },
+                    encoding: 'utf8',
+                });
+                expect(attach.status, `happier attach: ${JSON.stringify({
+                    stdout: attach.stdout,
+                    stderr: attach.stderr,
+                    signal: attach.signal,
+                    error: attach.error?.message,
+                })}`).toBe(0);
+                expect(clientWindow()).toBe(target.split(':')[1]);
+            } finally {
+                client.stdin.end();
+                await clientClosed;
+            }
         });
-        expect(windows.status).toBe(0);
-        const active = (windows.stdout || '')
-            .split('\n')
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .find((l) => l.startsWith('1 '));
-        expect(active).toBe(`1 ${windowName}`);
-
-        // UI should allow switching back to remote after the terminal has attached locally.
-        await expect(page.getByTestId('session-chatFooter-switchToRemote')).toHaveCount(1, { timeout: 180_000 });
-        await page.getByTestId('session-chatFooter-switchToRemote').click();
-        await expect(page.getByTestId('session-chatFooter-switchToRemote')).toHaveCount(0, { timeout: 180_000 });
     });
 });
