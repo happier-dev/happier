@@ -4,7 +4,7 @@ import { ReviewListResponseV1Schema, type ReviewListResponseV1, type ReviewListR
 
 import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
-export type ReviewRoundsFixture = readonly Readonly<{ state: 'running' | 'completed' | 'partial'; finishedAt: number | null; /** Its own people were asked, and the reader hasn't answered. */ asksYou?: true;
+export type ReviewRoundsFixture = readonly Readonly<{ state: 'running' | 'completed' | 'partial'; finishedAt: number | null; startedAt?: number; /** Its own people were asked, and the reader hasn't answered. */ asksYou?: true;
     /** Findings the reader still has to decide. */ toDecide?: number; changesRequested?: true;
     /** The saved version of a document it read. */ subject?: Readonly<{ artifactId: string; bodyVersion: number }> }>[];
 
@@ -16,8 +16,8 @@ export function createReviewListResponseFixture(reviews: readonly Readonly<{
         const roundOrdinal = rounds.length;
         const { asksYou = false, toDecide = 0, subject: reviewed, changesRequested: _changesRequested, ...current } = rounds[roundOrdinal - 1]!;
         const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: `Look at ${reviewId}` });
-        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, subject }, index) => ({
-            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt: 1, state, finishedAt, reviewerIds: ['one', 'two', 'three'], runs: [],
+        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, startedAt = 1, subject }, index) => ({
+            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt, state, finishedAt, reviewerIds: ['one', 'two', 'three'], runs: [],
         })) }));
         return {
             reviewId, projectSourceId: null, workflowId: null, workflowRunId: null, subjectKind: reviewed ? 'document' : 'comparison', sourceKind: 'direct',

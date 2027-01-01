@@ -1577,7 +1577,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // is no primary (the glance names the next step); New round leads only once the round is settled.
   // A Document's findings stand at its sentences, and what should be different is asked for there: no folder to fix them in.
   const documentHref = round?.subject
-    ? artifactViewRoute(round.subject.artifactId, { serverId: scope?.serverId, bodyVersion: round.subject.bodyVersion }) : null;
+    ? artifactViewRoute(round.subject.artifactId, { serverId: scope?.serverId, bodyVersion: round.subject.bodyVersion,
+        reviewAddress: { reviewId, roundOrdinal: round.ordinal } }) : null;
   const documentAction = documentHref && round?.subject ? { title: t('documentReview.see', { version: round.subject.bodyVersion }), testID: 'review-detail:document',
     onPress: () => router.push(documentHref as never) } : null;
   const offerImplementation = (eligible: ImplementableFindings) => eligible.length > 0 ? {

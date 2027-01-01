@@ -20,6 +20,7 @@ import { PageFrame } from '@/components/ui/layout/PageFrame';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import type { PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -162,7 +163,7 @@ export function useDocumentReviewParts(input: Readonly<{
     const brokeOff = edition?.state === 'failed' || edition?.state === 'cancelled';
     const unread = edition === null || edition.version !== version || brokeOff;
     const startable: ReviewedEditionAction | null = (!sameTask || (edition?.state !== 'running' && unread)) && (input.owningTask !== undefined || (!earlier && input.canChange))
-        && !review.failure && !(edition === null && review.settling) && (continueReview || input.canStart)
+        && !review.failure && !review.addressedUnreadable && !(edition === null && review.settling) && (continueReview || input.canStart)
         ? { label: t('documentReview.have'), testID: 'document-review:have', busy: newRound.starting, onPress: have } : null;
     const action: ReviewedEditionAction | null = edition?.state === 'running'
         ? stop && { label: t('common.stop'), testID: 'document-review:stop', quiet: true, busy: stop.loading, disabled: stop.disabled, onPress: () => { void stop.onPress(); } }
@@ -172,6 +173,8 @@ export function useDocumentReviewParts(input: Readonly<{
     const end = (
         <View style={styles.end}>
             {review.failure ? <ReviewReadFailure testID="document-review:failed" size="line" failure={review.failure} onRetry={review.retry} serverId={serverId} />
+                : review.addressedUnreadable ? <SurfaceStateCard testID="document-review:unavailable" size="line" kind="warning"
+                    title={t('runs.runDetails.savedReviewUnavailable')} accessibilitySemantics="status" />
                 : offered ? <ReviewedEditionLine testID="document-review" edition={edition} unsure={review.unsure} shownVersion={version} action={action}
                     onOpen={edition && reviewId ? () => router.push(reviewViewRoute(reviewId, { serverId, roundOrdinal }) as never) : undefined} /> : null}
             {review.running && input.lifetime ? <ReviewRoundStop {...review.running} lifetime={input.lifetime} title={t('common.stop')} onAction={setStop} /> : null}

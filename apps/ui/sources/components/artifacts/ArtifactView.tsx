@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -107,6 +108,7 @@ export function ArtifactView(props: Readonly<{
     /** Opened at exactly this version (`artifactViewRoute(…, { bodyVersion })`); without it, the newest. */
     bodyVersion?: number;
     owningTask?: TaskResourceAddressV1;
+    reviewAddress?: ReviewRoundEvidenceAddressV1;
     /** The place in that version to open at, for a file whose viewer reads places. */
     filePosition?: ArtifactFilePosition;
     /** Shows another version of an opened one in the same place. A pane's own head carries the choice (`ArtifactVersionChoice`). */
@@ -345,7 +347,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         if (body.state !== 'ready' || !artifact?.isDecrypted) return false;
         return readArtifactReviewTextV1({ header: artifact.rawHeader ?? artifact.header ?? null, body: artifact.body ?? null }).ok;
     }, [artifact, body.state]);
-    const review = useDocumentReview({ artifactId: props.artifactId, owningTask: props.owningTask, shownVersion: artifact?.bodyVersion, scope, enabled: canReviewText });
+    const review = useDocumentReview({ artifactId: props.artifactId, owningTask: props.owningTask, shownVersion: artifact?.bodyVersion,
+        reviewAddress: props.reviewAddress, scope, enabled: canReviewText });
     const router = useRouter();
     const { onChooseVersion } = props;
     const openVersion = React.useCallback((bodyVersion: number) => {

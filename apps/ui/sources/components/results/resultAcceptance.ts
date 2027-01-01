@@ -28,6 +28,7 @@ export function describeResultAcceptance(row: Pick<ReturnedResultRow, 'artifact'
 
 /** How a Review of this result came out, in one line. Its version is named by the same rule as an accepted one. */
 export function describeResultReview({ returnedVersion, latestVersion = returnedVersion }: Pick<ReturnedResultRow, 'returnedVersion' | 'latestVersion'>,
-    { bodyVersion, outcome }: Readonly<{ bodyVersion: number; outcome: string }>): string {
+    { bodyVersion, outcome }: Readonly<{ bodyVersion: number; outcome: string | null }>): string {
+    if (outcome === null) return t('runs.runDetails.savedReviewUnavailable');
     return t('sessionWork.allResults.reviewed', { outcome, version: bodyVersion === returnedVersion && bodyVersion === latestVersion ? null : bodyVersion });
 }

@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, joinHappierFacts, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
+import type { ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
@@ -167,7 +168,7 @@ export function AllResults(props: Readonly<{
     const phoneBack = usePhonePushedPageBack('results:back');
     const besidePage = useDetailsPaneAvailable();
     const [query, setQuery] = React.useState('');
-    const [openedAt, setOpenedAt] = React.useState<Readonly<{ key: string; bodyVersion: number }> | null>(null);
+    const [openedAt, setOpenedAt] = React.useState<Readonly<{ key: string; bodyVersion: number; reviewAddress?: ReviewRoundEvidenceAddressV1 }> | null>(null);
     const listed = React.useMemo(() => {
         const search = query.trim().toLocaleLowerCase();
         // What is older than the Reviews read so far waits for the next of them, so no row comes in above one that is on screen.
@@ -189,9 +190,12 @@ export function AllResults(props: Readonly<{
         if (!row) { setOpenedAt(null); return; }
         // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
         if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
-        else if (besidePage) setOpenedAt({ key: row.key, bodyVersion: row.returnedVersion });
-        else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
-    }, [besidePage, pages, rounds, router, rowByKey]);
+        else {
+            const address = { bodyVersion: row.returnedVersion, reviewAddress: outcomes.get(row.key)?.reviewAddress };
+            if (besidePage) setOpenedAt({ key: row.key, ...address });
+            else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, ...address }) as never);
+        }
+    }, [besidePage, outcomes, pages, rounds, router, rowByKey]);
     const close = React.useCallback(() => setOpenedAt(null), []);
     const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
     // The version that came back, until another one is chosen in the head.
@@ -254,11 +258,11 @@ export function AllResults(props: Readonly<{
                             <ArtifactVersionChoice artifactId={opened.key} bodyVersion={shownVersion} latestVersion={opened.latestVersion} onChoose={showVersion} />
                             <DetailsPaneOpenAsPageButton testID="results:detail:openAsPage"
                             accessibilityLabel={t('artifacts.browser.openAsPage')}
-                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: shownVersion }) as never)} />
+                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: shownVersion, reviewAddress: openedAt?.reviewAddress }) as never)} />
                         </CorePluginUiPresentationScope>,
                     },
                     content: <ArtifactView key={opened.key} artifactId={opened.key} artifact={opened.artifact}
-                        bodyVersion={shownVersion} onChooseVersion={showVersion} presentation="pane" onDeleted={close} />,
+                        bodyVersion={shownVersion} reviewAddress={openedAt?.reviewAddress} onChooseVersion={showVersion} presentation="pane" onDeleted={close} />,
                 } : null} />
         </View>
     </NavigationBackChromeProvider>;

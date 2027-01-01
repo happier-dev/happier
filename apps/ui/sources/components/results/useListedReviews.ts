@@ -15,7 +15,7 @@ import type { ReturnedResultRow } from './useReturnedResults';
 export type ListedReview = FinishedReviewRound & Readonly<{ serverId: string }>;
 
 /** How the returned edition of a listed document was reviewed. */
-export type DocumentReviewOutcome = Readonly<{ bodyVersion: number; outcome: string; at: number }>;
+export type DocumentReviewOutcome = Readonly<{ bodyVersion: number; outcome: string | null; at: number; reviewAddress: ReviewRoundEvidenceAddressV1 }>;
 
 /** The Reviews of one page of results. */
 export type ListedReviews = Readonly<{
@@ -70,13 +70,13 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const toRows = React.useCallback((items: readonly OpenedReviewListRow[]) => items.flatMap(row => {
         if (row.subjectKind === 'document' && !row.rounds) return [];
         const newest = readFinishedRounds(row, serverId)[0];
-        return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ ...newest, serverId }] : [];
+        return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ row, round: newest }] : [];
     }), [documents, serverId]);
     // Conversations that join ask anew. What was read stays until that answer reaches as far.
     const [held, setHeld] = React.useState<Readonly<{ scope: ServerAccountScope | null; items: readonly OpenedReviewListRow[] | null; cursor: string | null }>>({ scope, items: null, cursor: null });
     const read = held.scope === scope ? held.items?.length ?? 0 : 0;
     const here = useReviewsUntil(byConversation, scope, enabled && sessionIds.length > 0,
-        items => items.length >= read && toRows(items).some(round => round.at >= lastChange(items)));
+        items => items.length >= read && toRows(items).some(({ round }) => round.at >= lastChange(items)));
     // No Review of a document is older than the document.
     const ofDocuments = useReviewsUntil(DOCUMENTS, scope, enabled && documents.size > 0, items => lastChange(items) < oldestDocument);
 
@@ -86,7 +86,7 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
     const items = (held.scope === scope ? held.items : null) ?? here.items ?? NO_ROWS;
     const cursor = held.scope === scope && held.items ? held.cursor : here.cursor;
 
-    const rounds = React.useMemo(() => toRows(items), [items, toRows]);
+    const selected = React.useMemo(() => toRows(items), [items, toRows]);
     const documentReviews = React.useMemo(() => {
         const newest = new Map<string, DocumentReviewAddress>();
         for (const row of ofDocuments.items ?? NO_ROWS) {
@@ -102,27 +102,41 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         return newest;
     }, [documents, ofDocuments.items, serverId]);
     const addressedRequest = React.useMemo((): ReviewListRequestV1 => {
-        if (documentReviews.size === 0) return NO_ADDRESSED_REVIEWS;
-        const addresses = [...documentReviews.values()].map(({ reviewId, roundOrdinal }) => ({ reviewId, roundOrdinal }))
-            .sort((left, right) => left.reviewId.localeCompare(right.reviewId) || left.roundOrdinal - right.roundOrdinal);
+        const addresses = [...documentReviews.values()].map(({ reviewId, roundOrdinal }) => ({ reviewId, roundOrdinal }));
+        for (const { row, round } of selected) {
+            if (row.subjectKind !== 'document' && round.ordinal !== row.currentRoundOrdinal) {
+                addresses.push({ reviewId: row.reviewId, roundOrdinal: round.ordinal });
+            }
+        }
+        if (addresses.length === 0) return NO_ADDRESSED_REVIEWS;
+        addresses.sort((left, right) => left.reviewId.localeCompare(right.reviewId) || left.roundOrdinal - right.roundOrdinal);
         const reviewIds = [...new Set(addresses.map(({ reviewId }) => reviewId))];
         return { reviewIds, limit: reviewIds.length, includeRoundEvidence: addresses };
-    }, [documentReviews]);
-    const wantsAddressed = enabled && documentReviews.size > 0;
-    const addressed = useReviewList(addressedRequest, { scope, enabled: wantsAddressed && !ofDocuments.loading });
+    }, [documentReviews, selected]);
+    const wantsAddressed = enabled && addressedRequest.includeRoundEvidence !== undefined;
+    const addressed = useReviewList(addressedRequest, { scope, enabled: wantsAddressed && !ofDocuments.loading && !here.loading });
+    const byId = React.useMemo(() => new Map(addressed.items?.map(row => [row.reviewId, row])), [addressed.items]);
+    const rounds = React.useMemo(() => selected.map(({ row, round }) => {
+        const facts = byId.get(row.reviewId)?.addressedRoundFacts?.find(fact => fact.roundOrdinal === round.ordinal);
+        const outcome = facts ? reviewRowFact(row, false, { facts, state: round.state })?.label ?? round.outcome : round.outcome;
+        return { ...round, outcome, serverId };
+    }), [byId, selected, serverId]);
     const outcomes = React.useMemo(() => {
-        const byId = new Map(addressed.items?.map(row => [row.reviewId, row]));
         const known = new Map<string, DocumentReviewOutcome>();
-        for (const [artifactId, { reviewId, roundOrdinal, bodyVersion }] of documentReviews) {
+        for (const [artifactId, reviewAddress] of documentReviews) {
+            const { reviewId, roundOrdinal, bodyVersion, at } = reviewAddress;
             const row = byId.get(reviewId);
             const facts = row?.addressedRoundFacts?.find(fact => fact.roundOrdinal === roundOrdinal);
             const round = row && readFinishedRounds(row, serverId).find(round => round.ordinal === roundOrdinal);
-            if (!row || !facts || round?.subject?.artifactId !== artifactId || round.subject.bodyVersion !== bodyVersion) continue;
+            if (!row || !facts || round?.subject?.artifactId !== artifactId || round.subject.bodyVersion !== bodyVersion) {
+                if (addressed.items !== null && addressed.error === null) known.set(artifactId, { bodyVersion, outcome: null, at, reviewAddress });
+                continue;
+            }
             const outcome = reviewRowFact(row, false, { facts, state: round.state })?.label;
-            if (outcome) known.set(artifactId, { bodyVersion, outcome, at: round.at });
+            if (outcome) known.set(artifactId, { bodyVersion, outcome, at: round.at, reviewAddress });
         }
         return known;
-    }, [addressed.items, documentReviews, serverId]);
+    }, [addressed.error, addressed.items, byId, documentReviews, serverId]);
 
     const { loadMore, refresh } = here;
     const busy = here.loading || here.status === 'loading_more';

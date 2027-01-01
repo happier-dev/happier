@@ -7,7 +7,7 @@ import type { ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewGetHttpBodyV1Schema, ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -573,6 +573,111 @@ describe('/projects/results', () => {
     const nameConversation = () => act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
         metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Count the teapots', updatedAt: 1 } } as never })]); });
 
+    it.each([
+        { scenario: 'competing Reviews', width: 1440, running: false, withdrawn: false },
+        { scenario: 'a running round', width: 390, running: true, withdrawn: false },
+        { scenario: 'withdrawn access', width: 390, running: false, withdrawn: true },
+    ])('opens the Document Review named by the real results row with $scenario', async ({ width, running, withdrawn }) => {
+        const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+        const { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } =
+            await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            search: true, externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        const subject = { artifactId: id(1), bodyVersion: 1 };
+        const finished = ofDocument('finished-reading', id(1), 1, updatedAt + 30, { state: 'partial', startedAt: updatedAt + 1 });
+        const reviews = running
+            ? [{ ...finished, updatedAt: updatedAt + 40, rounds: [
+                ...finished.rounds, { state: 'running' as const, finishedAt: null, startedAt: updatedAt + 40, subject },
+            ] }]
+            : [finished, ofDocument('earlier-finish', id(1), 1, updatedAt + 20, { startedAt: updatedAt + 10 })];
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        holdReviews(reviews);
+        const list = answer!;
+        let canOpen = true;
+        answer = async (url, init) => {
+            if (url.pathname === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+            if (url.pathname !== '/v1/reviews/get') return list(url, init);
+            const { reviewId } = ReviewGetHttpBodyV1Schema.parse(JSON.parse(String(init?.body)));
+            const stored = createReviewListResponseFixture(reviews.filter(review => review.reviewId === reviewId), fixture.accountId).items[0];
+            if (!stored || (!canOpen && reviewId === finished.reviewId)) return Response.json({ error: 'review_not_found' }, { status: 404 });
+            const { needsYou, roundEvidence, ...review } = stored;
+            return Response.json({ review, contentArtifact: roundEvidence!.contentArtifact,
+                human: { reviewId, roundOrdinal: review.currentRoundOrdinal, requests: [], verdicts: [], needsYou } });
+        };
+        async function openDocument(href: string) {
+            const ref = resolveDestinationRefFromHref(catalog, href);
+            if (!ref) throw new Error(`No workspace destination for ${href}`);
+            return renderScreen(<DestinationInstanceContext.Provider value={{
+                tabId: 'results-document', ref, pathname: new URL(href, 'https://app.test').pathname,
+                focused: true, visible: true, isFocused: () => true, navigation,
+            }}><InjectedAuthProvider credentials={null}>
+                <AppPaneProvider><ArtifactDetailScreen /></AppPaneProvider>
+            </InjectedAuthProvider></DestinationInstanceContext.Provider>);
+        }
+        async function expectFinished(view: Screen) {
+            await vi.waitFor(() => {
+                const details = view.findHostByTestId('document-review.detail');
+                expect(details ? textOf(details) : '').toContain(t('reviewWalkthrough.collection.statePartial'));
+            });
+            await view.pressByTestIdAsync('document-review:open');
+            expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 1 }));
+        }
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        const standing = running ? t('reviewWalkthrough.collection.statePartial') : t('reviewWalkthrough.detail.glancePartialNoFindings');
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(standing));
+        canOpen = !withdrawn;
+        await page.pressByTestIdAsync(row(1));
+        if (width === 1440) {
+            await expectFinished(page);
+            await page.pressByTestIdAsync('results:detail:openAsPage');
+        }
+        const href = String(navigation.pushRetainingCurrent.mock.lastCall?.[0]);
+        const documentPage = await openDocument(href);
+        try {
+            if (withdrawn) {
+                await vi.waitFor(() => expect(documentPage.getTextContent()).toContain(t('artifacts.notFoundReason')));
+                expect(documentPage.findHostByTestId('document-review:open')).toBeNull();
+            } else {
+                await expectFinished(documentPage);
+            }
+        } finally { await documentPage.unmount(); }
+
+        if (running) {
+            const { createWorkspaceNavigationHistory, recordWorkspaceNavigation, stepWorkspaceNavigation } =
+                await import('@/components/appShell/workspace/workspaceNavigationHistory');
+            const documentRef = resolveDestinationRefFromHref(catalog, href)!;
+            const reloaded = hrefForDestinationRef(catalog, documentRef);
+            expect(reloaded).not.toBeNull();
+            const reopened = await openDocument(reloaded!);
+            try { await expectFinished(reopened); } finally { await reopened.unmount(); }
+
+            const resultsHref = `${pathname}?${new URLSearchParams({ serverId: serverId(), sessionId })}`;
+            const history = [
+                { tabId: 'all-results', href: resultsHref },
+                { tabId: 'results-document', href: reloaded! },
+                { tabId: 'review-round', href: String(navigation.push.mock.lastCall?.[0]) },
+            ].reduce((history, entry) => recordWorkspaceNavigation(history, {
+                tabId: entry.tabId, groupId: 'main', target: resolveDestinationRefFromHref(catalog, entry.href)!,
+            }), createWorkspaceNavigationHistory());
+            const backToDocument = stepWorkspaceNavigation(history, -1);
+            const restored = await openDocument(hrefForDestinationRef(catalog, backToDocument.entry!.target)!);
+            try { await expectFinished(restored); } finally { await restored.unmount(); }
+            const backToResults = stepWorkspaceNavigation(backToDocument.history, -1);
+            expect(hrefForDestinationRef(catalog, backToResults.entry!.target)).toBe(resultsHref);
+            expect(page.getTextContent()).toContain(standing);
+            await page.pressByTestIdAsync(row(1));
+            expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(href);
+
+            const plain = await openDocument(artifactViewRoute(id(1), { serverId: serverId(), bodyVersion: 1 }));
+            try {
+                await vi.waitFor(() => expect(plain.getTextContent()).toContain(t('documentReview.readingHint')));
+                await plain.pressByTestIdAsync('document-review:open');
+                expect(navigation.push).toHaveBeenLastCalledWith(reviewViewRoute(finished.reviewId, { serverId: serverId(), roundOrdinal: 2 }));
+            } finally { await plain.unmount(); }
+        }
+    });
+
     it.each([1440, 390])('lists the finished Reviews of a conversation that gave nothing else back, at width %i', async width => {
         holdReviews([
             code('prices', 50, { toDecide: 2 }),
@@ -594,6 +699,30 @@ describe('/projects/results', () => {
         expect(page.getTextContent()).not.toContain(t('sessionWork.allResults.madeBy'));
         await page.pressByTestIdAsync(reviewRow('letter', 2));
         expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: serverId(), roundOrdinal: 2 }));
+    });
+
+    it('shows an older finished code Review verdict and reads it with the returned Document’s Review', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        const asked = holdReviews([
+            { ...code('checks', updatedAt + 3), rounds: [
+                { state: 'completed', changesRequested: true, finishedAt: updatedAt + 1 },
+                { state: 'running', finishedAt: null },
+            ] },
+            ofDocument('letter', id(1), 1, updatedAt + 2),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        const standing = (key: string) => {
+            const node = page.findHostByTestId(`${key}:standing`);
+            return node ? textOf(node) : null;
+        };
+        await vi.waitFor(() => expect(standing(reviewRow('checks'))).toBe(t('reviewWalkthrough.detail.verdictChangesRequested')));
+        expect(standing(row(1))).toContain(t('reviewWalkthrough.detail.glanceNoFindings'));
+        expect(asked.filter(query => query.reviewIds)).toMatchObject([{
+            reviewIds: ['checks', 'letter'],
+            includeRoundEvidence: [{ reviewId: 'checks', roundOrdinal: 1 }, { reviewId: 'letter', roundOrdinal: 1 }],
+        }]);
+        await page.pressByTestIdAsync(reviewRow('checks'));
+        expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('checks', { serverId: serverId(), roundOrdinal: 1 }));
     });
 
     it.each([1440, 390])('says how a listed document was reviewed in its own row, by version, at width %i', async width => {
@@ -643,7 +772,8 @@ describe('/projects/results', () => {
             version: 1, outcome: t('reviewWalkthrough.detail.verdictChangesRequested'),
         }));
         expect(page.findHostByTestId(row(3))).not.toBeNull();
-        expect(page.findHostByTestId(`${row(3)}:standing`)).toBeNull();
+        const unreadable = page.findHostByTestId(`${row(3)}:standing`);
+        expect(unreadable ? textOf(unreadable) : '').toContain(t('runs.runDetails.savedReviewUnavailable'));
         expect(page.findHostByTestId(reviewRow('notes'))).toBeNull();
         expect(asked.filter(query => query.includeRoundEvidence)).toMatchObject([{
             reviewIds: ['letter-v1', 'memo', 'notes'],

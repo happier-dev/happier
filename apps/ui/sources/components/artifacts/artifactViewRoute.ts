@@ -1,3 +1,4 @@
+import type { ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 
@@ -31,18 +32,20 @@ export function readArtifactBodyVersionRouteParam(value: unknown): number | unde
     return Number.isSafeInteger(version) ? version : undefined;
 }
 
-type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number; owningTask?: TaskResourceAddressV1; filePosition?: ArtifactFilePosition }>;
+type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number; reviewAddress?: ReviewRoundEvidenceAddressV1; owningTask?: TaskResourceAddressV1; filePosition?: ArtifactFilePosition }>;
 
-type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion' | 'owningTask' | 'filePosition'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
+type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion' | 'owningTask' | 'filePosition' | 'reviewAddress'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
 
 function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & ReviewViewAnchor) | undefined): P {
+    const roundOrdinal = anchor?.reviewAddress?.roundOrdinal ?? anchor?.roundOrdinal;
     const params = [
         anchor?.thread === undefined ? null : `thread=${encodeURIComponent(anchor.thread)}`,
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
         anchor?.bodyVersion === undefined ? null : `bodyVersion=${anchor.bodyVersion}`,
         anchor?.owningTask === undefined ? null : `owningTask=${encodeURIComponent(JSON.stringify(anchor.owningTask))}`,
         anchor?.filePosition === undefined ? null : `filePosition=${encodeURIComponent(JSON.stringify(anchor.filePosition))}`,
-        anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
+        anchor?.reviewAddress === undefined ? null : `reviewId=${encodeURIComponent(anchor.reviewAddress.reviewId)}`,
+        roundOrdinal === undefined ? null : `roundOrdinal=${roundOrdinal}`,
         anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
         anchor?.compare ? 'compare=1' : null,
         anchor?.oneByOne ? 'oneByOne=1' : null,

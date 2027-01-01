@@ -363,6 +363,56 @@ it('leads from the Review to the Document as it was read, with no walk through c
     } finally { await screen.unmount(); }
 });
 
+it('opens an older reading of the same Document version from its Review address', async () => {
+    const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+    const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
+    const { ReviewDetailView } = await import('@/components/reviews/detail/ReviewDetailView');
+    const { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } =
+        await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+        search: true, externalSessions: false, inbox: false, workflows: false, friends: false,
+    } });
+    const push = vi.fn();
+    const navigation = { push, replace: vi.fn(), back: vi.fn() };
+    function at(href: string, page: React.ReactElement) {
+        const ref = resolveDestinationRefFromHref(catalog, href);
+        if (!ref) throw new Error(`No workspace destination for ${href}`);
+        return <DestinationInstanceContext.Provider value={{
+            tabId: 'reading', ref, pathname: new URL(href, 'https://app.test').pathname,
+            focused: true, visible: true, isFocused: () => true, navigation,
+        }}>{page}</DestinationInstanceContext.Provider>;
+    }
+    const reviewHref = reviewViewRoute('check', { roundOrdinal: 1 });
+    const review = await openLetter({ name: 'letter-review-round', newest: 2, reportedAgain: true,
+        rounds: [letterRound(1, 2, 'Alex', 1), letterRound(2, 2, 'Claude', 5)], page: at(reviewHref, <ReviewDetailRoute />) });
+    try {
+        await vi.waitFor(() => expect(review.findHostByTestId('review-finding-toggle:aa')).not.toBeNull(), { timeout: 10_000 });
+        await act(async () => { await review.findByType(ReviewDetailView).props.primaryAction?.onPress(); });
+    } finally { await review.unmount(); }
+
+    const href = String(push.mock.lastCall?.[0]);
+    const reloadHref = hrefForDestinationRef(catalog, resolveDestinationRefFromHref(catalog, href)!);
+    for (const address of [href, reloadHref!]) {
+        const document = await fixture!.render(at(address, <ArtifactDetailScreen />));
+        try {
+            await vi.waitFor(() => expect(document.getTextContent()).toContain(t('documentReview.found', { name: 'Alex', count: 3 })), { timeout: 10_000 });
+        } finally { await document.unmount(); }
+    }
+
+    const missing = new URL(href, 'https://app.test');
+    missing.searchParams.set('roundOrdinal', '17');
+    const document = await fixture!.render(at(missing.pathname + missing.search, <ArtifactDetailScreen />));
+    try {
+        await vi.waitFor(() => expect(document.getTextContent()).toContain(t('runs.runDetails.savedReviewUnavailable')));
+        expect(document.findHostByTestId('document-finding:aa')).toBeNull();
+    } finally { await document.unmount(); }
+
+    const back = await fixture!.render(at(reviewHref, <ReviewDetailRoute />));
+    try {
+        await vi.waitFor(() => expect(back.findHostByTestId('review-finding-toggle:aa')).not.toBeNull());
+    } finally { await back.unmount(); }
+});
+
 it('sends an old link to the walk through code on to the Document', async () => {
     const { ReviewDetailHost } = await import('@/components/reviews/detail/ReviewDetailHost');
     const redirect = vi.fn();

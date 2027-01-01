@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
-import type { ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import type { ReviewListRequestV1, ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 
@@ -28,7 +28,7 @@ import { documentFindingVersion, projectDocumentReviewFindings } from './documen
 import type { DocumentReviewFindings } from './useDocumentReviewMargin';
 
 type Round = ReviewArtifactV1['rounds'][number];
-type Reading = Pick<DocumentReviewRound, 'reviewId' | 'round' | 'openedArtifact' | 'owningTask'> & Readonly<{ rounds: readonly Round[] }>;
+type Reading = Pick<DocumentReviewRound, 'reviewId' | 'round' | 'owningTask'> & Readonly<{ rounds: readonly Round[]; openedArtifact?: DocumentReviewRound['openedArtifact'] }>;
 
 const DOCUMENT_REVIEWS: ReviewListRequestV1 = { subjectKind: 'document', limit: 1 };
 const NOTHING: readonly ReviewCommentV1[] = [];
@@ -110,23 +110,34 @@ export function useDocumentReview(input: Readonly<{
     artifactId: string;
     shownVersion: number | undefined;
     owningTask?: TaskResourceAddressV1;
+    reviewAddress?: ReviewRoundEvidenceAddressV1;
     scope: ServerAccountScope | null;
     enabled: boolean;
 }>) {
-    const { artifactId, shownVersion, scope, owningTask } = input;
+    const { artifactId, shownVersion, scope, owningTask, reviewAddress } = input;
     const taskId = owningTask?.taskId;
     const ownerAccountId = owningTask?.ownerAccountId;
     const enabled = input.enabled && scope !== null && shownVersion !== undefined;
-    const list = useDocumentReadings(artifactId, scope, enabled);
+    const addressedReviewId = reviewAddress?.reviewId;
+    const addressedOrdinal = reviewAddress?.roundOrdinal;
+    const list = useDocumentReadings(artifactId, scope, enabled && addressedReviewId === undefined);
     const { readings } = list;
-    const candidate = React.useMemo(() => enabled ? readingBeside(taskId === undefined ? readings
+    const candidate = React.useMemo(() => enabled && addressedReviewId === undefined ? readingBeside(taskId === undefined ? readings
         : readings.filter(reading => reading.owningTask?.taskId === taskId && reading.owningTask.ownerAccountId === ownerAccountId), shownVersion) : null,
-    [enabled, readings, shownVersion, taskId, ownerAccountId]);
-    const detail = useReviewDetail(candidate?.reviewId ?? '', {
-        scope, enabled: candidate !== null, includeRecord: true, openedArtifact: candidate?.openedArtifact,
+    [addressedReviewId, enabled, readings, shownVersion, taskId, ownerAccountId]);
+    const detail = useReviewDetail(addressedReviewId ?? candidate?.reviewId ?? '', {
+        scope, enabled: enabled && (addressedReviewId !== undefined || candidate !== null),
+        includeRecord: true, openedArtifact: candidate?.openedArtifact,
     });
+    const addressedRecord = detail.data?.record;
+    const addressedReading = React.useMemo((): Reading | null => {
+        if (!enabled || addressedReviewId === undefined || !addressedRecord) return null;
+        const round = addressedRecord.rounds.find(({ ordinal }) => ordinal === addressedOrdinal);
+        return round?.subject?.artifactId === artifactId && round.subject.bodyVersion === shownVersion
+            ? { reviewId: addressedReviewId, round, rounds: addressedRecord.rounds } : null;
+    }, [addressedOrdinal, addressedRecord, addressedReviewId, artifactId, enabled, shownVersion]);
     const reading = detail.error && (detail.error.code === 'review_not_found' || isAuthoritativeScopedSnapshotRefusalKind(detail.error.kind))
-        ? null : candidate;
+        ? null : addressedReading ?? candidate;
     const reviewId = reading?.reviewId ?? null;
     const comments = useReviewComments({ scope, reviewId, enabled: reviewId !== null, loadAll: true });
     const admitted = reading ? detail.data : null;
@@ -196,10 +207,12 @@ export function useDocumentReview(input: Readonly<{
     }, [accountId, canEdit, comments.comments, decide, lifetime, pending, projected, readBy, readVersion, reading, shownVersion, undoDecision, versionOf]);
     return {
         /** Who read this Document isn't known yet. */
-        settling: list.settling,
+        settling: addressedReviewId === undefined ? list.settling : enabled && addressedRecord === undefined,
         /** Some Review couldn't be opened here, so it isn't certain that nobody read it. */
         unsure: list.unsure,
-        failure: list.failure ?? (candidate ? detail.error : null),
+        addressedUnreadable: addressedReviewId !== undefined && addressedRecord !== undefined && addressedReading === null,
+        failure: addressedReviewId === undefined ? list.failure ?? (candidate ? detail.error : null)
+            : detail.error ?? detail.data?.recordFailure ?? null,
         retry: async () => { await Promise.all([list.refresh(), detail.refresh(), comments.refresh()]); },
         ...(admitted?.review.owningTask ? { owningTask: admitted.review.owningTask } : {}), reviewId, roundOrdinal: reading?.round.ordinal, edition, findings, newRound,
         wanted: readVersion === shownVersion ? open : NOTHING,
