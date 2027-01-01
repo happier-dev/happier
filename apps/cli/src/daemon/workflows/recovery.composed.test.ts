@@ -583,7 +583,7 @@ it.each([
   const invocation = await writer.readInvocation(recordId);
   if (!invocation) throw new Error('fixture_invocation_unavailable');
   if (scenario.kind === 'cancelled' && scenario.code === 'stopped_by_person') {
-    const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled' }, { kind: 'cancelled', stoppedByPerson: true });
+    const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled', message: 'Stopped' }, { kind: 'cancelled', stoppedByPerson: true });
     if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
     await writer.commitObservation(invocation, outcome);
     expect((await writer.readInvocation(priorId))?.progress.result).toBe('prior');

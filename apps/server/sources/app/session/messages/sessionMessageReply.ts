@@ -721,7 +721,7 @@ async function readDiscussionReplyDestinationAdmissionInTx(tx: Tx, params: Reado
 
 /** The end of a reply that carries no answer, by its code only. */
 export function sessionMessageReplyEnd(kind: Exclude<SessionMessageReplyOutcomeV1['kind'], 'answer'>): SessionMessageReplyOutcomeV1 {
-    return kind === 'failed' ? { kind } : { kind };
+    return kind === 'failed' ? { kind } : kind === 'cancelled' ? { kind } : { kind };
 }
 
 function isSessionReplyOutcomeWithoutTurn(outcome: SessionMessageReplyOutcomeV1 | undefined): boolean {

@@ -499,7 +499,7 @@ describe('workflow review pipeline', () => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'session', localInputId: 'generated-input' }, 1000);
         if (terminal === 'person_stopped') {
-          const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled' }, { kind: 'cancelled', stoppedByPerson: true });
+          const outcome = classifyWorkflowSessionInputResult({ kind: 'cancelled', message: 'Stopped' }, { kind: 'cancelled', stoppedByPerson: true });
           if (outcome.kind !== 'cancelled') throw new Error('Expected the Session reply to cancel the replacement');
           return outcome;
         }

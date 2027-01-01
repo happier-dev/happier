@@ -1749,7 +1749,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         });
         if (written.kind !== 'hold') throw new Error('Expected the Home Stop hold');
         vi.mocked(base.session.getMetadataSnapshot).mockReturnValue(
-          writeSessionExplicitStopV1ToMetadata(base.session.getMetadataSnapshot() ?? {}, written.stop) as ReturnType<typeof base.session.getMetadataSnapshot>,
+          writeSessionExplicitStopV1ToMetadata(base.session.getMetadataSnapshot() ?? createMetadata(), written.stop),
         );
         termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
       } else {
