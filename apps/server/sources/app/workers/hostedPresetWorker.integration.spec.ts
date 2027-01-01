@@ -461,9 +461,11 @@ it.each([
         await db.machinePoolPresetMember.create({ data: {
             poolId: pool.id, presetId, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1, keepReadyMachines: 1,
         } });
+        const requestId = randomUUID();
         await admitManagedAcquire({
-            requesterAccountId: account.id, custodianAccountId: account.id, homeCreation: { required: true, keepReady: true },
-            input: { requestId: randomUUID(), continuationPresent: false,
+            requesterAccountId: account.id, custodianAccountId: account.id, requestEnvelopeDigest: requestId,
+            homeCreation: { required: true, keepReady: true },
+            input: { requestId, continuationPresent: false,
                 input: { keepReady: true, selection: { kind: 'preset', homeId, id: presetId, poolId: pool.id } } },
         });
     } else {

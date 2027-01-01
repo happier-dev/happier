@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from "@happier-dev/protocol/crypto/accountMlDsa65WireSizes";
+import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { computeBrokerPermissionDigestV1, type BrokerEventPermissionV1 } from "@happier-dev/protocol/broker/brokerPermissionV1";
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from "@happier-dev/protocol/deployments/deploymentActionIdsV1";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
@@ -246,7 +247,7 @@ describe("plugin webhook route custody", () => {
                     subject: { kind: "event", requester: { accountId: account.id, sessionId: null }, verifierEntryDigest: digest,
                         githubInstallationId: String(index), events: ["push"], filter: {},
                         endpoint: { routeId: route.id, endpointId: endpoint.id, endpointRevision: endpoint.revision },
-                        trigger: { automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 1 } },
+                        trigger: { automationId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse(randomUUID()), triggerRevision: 1 } },
                     actions: [{ actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, rule: { kind: "event", targetDigest: digest } }],
                     issuedAt: now, startsAt: now, withdrawalPublicKey: key(1), receiptPublicKey: key(2), sealedDelegateDigest: digest };
                 const ref = { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
