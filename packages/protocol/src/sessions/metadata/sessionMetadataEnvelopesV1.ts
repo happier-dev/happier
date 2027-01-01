@@ -52,6 +52,19 @@ export function sessionKeyAgreesWithOwnerMetadataV1(
   return digest === computeSessionKeyDigestV1(sessionId, sessionDataKey);
 }
 
+/**
+ * From the owner metadata only this Account can seal, never from the Home's own row. It has to be this Session's: a new
+ * Session is named by its id, one converted from 0.2 by its own key alone.
+ */
+export function readOwnSessionMachineIdV1(
+    sessionId: string,
+    ownerMetadata: SessionOwnerMetadataV1 | null,
+): string | null {
+    if (!ownerMetadata) return null;
+    const named = ownerMetadata.sessionId === undefined ? ownerMetadata.sessionKeyDigest !== undefined : ownerMetadata.sessionId === sessionId;
+    return named ? ownerMetadata.workspace?.machineId ?? null : null;
+}
+
 type WithStoredOwnerMetadata<T> = T & Readonly<{ rawOwnerMetadata?: unknown }>;
 
 export function sealSessionOwnerMetadataV1(params: Readonly<{

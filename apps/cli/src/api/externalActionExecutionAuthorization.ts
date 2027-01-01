@@ -49,7 +49,7 @@ import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/contex
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
 import { createExternalActionAuthorizedRequestHeaders, resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -2371,6 +2371,7 @@ async function prepareOriginalAccountAction(
   let restrictedWorkflowStepActionIds: readonly string[] | undefined;
   let runDiscussionId: string | undefined;
   let startRuns: ReturnType<typeof readWorkflowStartRunsV1>;
+  let namedSessionIds: readonly string[] = [];
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
   if (scopedWorkflowRequest?.success && machine?.access) {
     const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
@@ -2379,7 +2380,7 @@ async function prepareOriginalAccountAction(
     try {
       const { source } = choices.request;
       const fullReplay = readWorkflowFullReplayRequestV1(source);
-      let namedSessionIds = fullGuestWorkflow ? readWorkflowRunNamedSessionIdsV1(choices) : [];
+      if (fullGuestWorkflow || encryptedRestrictedWorkflow) namedSessionIds = readWorkflowRunNamedSessionIdsV1(choices);
       let choiceRequest: Parameters<typeof readCliWorkflowChoices>[0]['request'] = choices.request;
       let originalLaunchChoices: NonNullable<ReturnType<typeof openRunStartChoicesReceiptV1>> | undefined;
       let replay: Parameters<typeof readCliWorkflowChoices>[0]['replay'];
@@ -2399,7 +2400,7 @@ async function prepareOriginalAccountAction(
           runDiscussionId = replay?.discussionId;
         }
         if (fullReplay && replay) {
-          if (fullGuestWorkflow) namedSessionIds = replay.namedSessionIds ?? [];
+          namedSessionIds = replay.namedSessionIds ?? [];
           if (fullGuestWorkflow && replay.replacementReview) {
             choiceRequest = { ...choiceRequest,
               source: { kind: 'inline', definition: replay.replacementReview.definition }, inputs: replay.replacementReview.inputs };
@@ -2419,7 +2420,7 @@ async function prepareOriginalAccountAction(
       if (restrictedWorkflow && !restrictedWorkflowStepActionIds) return fail('content_unavailable');
       runDiscussionId = restrictedWorkflow && foreign ? choices.request.origin?.discussion.discussionId ?? runDiscussionId : undefined;
       startRuns = restrictedWorkflow && foreign && mode.mode === 'e2ee' ? readWorkflowStartRunsV1(choices.request) : undefined;
-      if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
+      if (fullGuestWorkflow && namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
         error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
       const launchRequest = { ...choices, request: choiceRequest };
       const plainGuest = foreign && mode.mode === 'plain';
@@ -3349,6 +3350,20 @@ async function prepareOriginalAccountAction(
       if (fullGuestWorkflow) {
         workflowRunBirth = materializedBirth;
       } else try {
+        const namedSessions: Array<{ sessionId: string; dataKey: string }> = [];
+        if (namedSessionIds.length > 0) await runWithServerHttpBaseUrl(homeUrl, async () => {
+          const { openSessionDataEncryptionKeyForReseal } = await import('@/api/client/openSessionDataEncryptionKey');
+          const rows = await fetchSessionSnapshotsBatch({ sessionIds: namedSessionIds, token: input.credentials.token,
+            serverUrl: homeUrl, signal: input.signal });
+          for (const [sessionId, { detail }] of rows) {
+            if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
+            const opened = await openSessionDataEncryptionKeyForReseal({ credential: input.credentials, session: detail.body.session,
+              expectedOwnerMachineId: root.machineId, signal: input.signal });
+            if (!opened) continue;
+            try { namedSessions.push({ sessionId, dataKey: encodeBase64(opened.dataKey) }); }
+            finally { opened.dataKey.fill(0); }
+          }
+        });
         const { recipient } = await requireOwnAccountSelfBirthRoot({ credentials: input.credentials,
           currentness: await fetchAccountSealEncryptionCurrentness({ authorizationHeaders: headers,
             serverBaseUrl: homeUrl, signal: input.signal }), homeId: root.serverIdentityId });
@@ -3364,7 +3379,7 @@ async function prepareOriginalAccountAction(
           accountXWingPublicKey: encodeBase64(recipient.publicKey),
           accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
           ...(stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk } : {}),
-          birth: materializedBirth,
+          birth: { ...materializedBirth, ...(namedSessions.length ? { namedSessions } : {}) },
           ...(scopedWorkflowSources?.length ? { sources: scopedWorkflowSources } : {}),
           ...(replaySourceKey ? { replaySourceKey } : {}),
         };

@@ -11,6 +11,8 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -25,8 +27,11 @@ import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, API_TOKEN_FULL_GRANT_V1,
     SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
     SessionPendingEnqueueByMachineResponseV1Schema, computeExternalActionRequestEnvelopeDigestV1,
-    signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol';
+    signExternalActionMachineRpcRequestV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 
+import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import { auth } from '@/app/auth/auth';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
@@ -49,7 +54,7 @@ import { removeAccountFollowRule, setAccountFollowRule } from '@/app/session/fol
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionFollowRelationWitnessesV1Schema, SessionFollowSourceOccurrenceWitnessesV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, settleSessionMessageProvenanceV1,
-    withSessionInputAuthority, withSessionInputRequestV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+    deriveWorkflowSessionInputLocalIdV2, withSessionInputRequest, withSessionInputAuthority, withSessionInputRequestV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { SessionFollowAdmittedInputAcknowledgeRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionFollowSourceProjectionRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
@@ -1090,6 +1095,117 @@ describe('requester Session input through the custodian Machine socket', () => {
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
         expect(await enqueue('stranger-input', stranger.id).catch(() => ({ status: 'rejected' }))).toMatchObject({ status: 'rejected' });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(2);
+    });
+
+    it('refuses a signed enrolled message for a guest Session committed to another computer', async () => {
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationKey = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
+        const homeId = await getOrCreateServerIdentityId();
+        const installationId = randomUUID();
+        const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal' } });
+        const machineData = {
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1, active: true,
+        };
+        const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
+            installationId, installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationXWingPublicKey: new Uint8Array(installationKey.publicKey), signInId: signIn.id, accessClass: 'restricted' } });
+        const other = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: requester.id, installationId: randomUUID() } });
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: target.id, accountId: requester.id,
+            accessLevel: 'view', accessClass: 'restricted', createdByAccountId: custodian.id } });
+        const createSession = async (machine: typeof target) => {
+            const id = randomUUID();
+            return await db.session.create({ data: { id, accountId: requester.id, tag: randomUUID(),
+                encryptionMode: 'plain', metadata: '{}', active: true, runtimeMachineTarget: {
+                    homeId, accountId: requester.id, sessionId: id, machineId: machine.id, installationId: machine.installationId!,
+                }, accessKeys: { create: [...new Set([target.id, machine.id])].map(machineId => ({
+                    accountId: requester.id, machineId, data: 'opaque',
+                })) },
+            } });
+        };
+        const local = await createSession(target);
+        // Keep a key on the assigned computer as well, so committed placement decides the refusal.
+        const remote = await createSession(other);
+        const guestToken = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const installedToken = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId, machineId: target.id, installationId } },
+            { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+        const runId = randomUUID();
+        const invocationRecordId = randomUUID();
+        const workflow = { purpose: 'invocation' as const, runId, invocationRecordId };
+        const requestId = `workflow:${runId}:${invocationRecordId}`;
+        const machineTarget = { kind: 'machine' as const, machineId: target.id };
+        const input = { sessionId: local.id, message: 'hi', reply: 'wait', requestedAction: { v: 1, kind: 'send_now' } } as const;
+        const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: {
+            version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'ask', actionId: 'session.message.send',
+                input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) }],
+        } } });
+        await withAuthenticatedTestApp(routes => {
+            registerExternalActionRoutes(routes, { dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }) });
+        }, async app => {
+            const ownerApproval = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('workflow.run.start'),
+                headers: { authorization: `Bearer ${guestToken}` }, payload: { v: 1, machineId: target.id,
+                    envelope: { v: 1, requestId: randomUUID(), target: machineTarget, input: start },
+                    workflowRequesterConfirmation: { runId, inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', start),
+                        stepActionIds: ['session.message.send'],
+                        requesterDisclosure: { custodianAccountId: custodian.id, effectiveAccessClass: 'restricted' } },
+                } });
+            expect(ownerApproval.statusCode, ownerApproval.body).toBe(200);
+            const approved = ExternalActionExecutionAuthorizationV1Schema.parse(ownerApproval.json());
+            expect(approved.binding).toMatchObject({ restrictedWorkflowStart: true });
+            await inTx(tx => ensureOtherComputerSignInInTx(tx, requester.id, target.id));
+            await db.automationRun.create({ data: { id: runId, accountId: requester.id, originKind: 'direct', causeKind: null, workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: 'accepted', workflowCheckpointEnvelope: 'begun', state: 'running', claimedByMachineId: target.id,
+                scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000),
+                assignments: { create: { machineId: target.id, admittedMachineInstallationId: installationId,
+                    restrictedRunGrant: JSON.parse(JSON.stringify(approved)) } },
+                workflowInvocations: { create: { id: invocationRecordId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: 'step' } },
+            } });
+            const path = bindExternalActionExecutionAuthorizationHttpPathV1('session.message.send');
+            const body = { v: 1, machineId: target.id, enrolledWorkflowRunStep: { runId, creationKey: requestId },
+                envelope: { v: 1, requestId, target: machineTarget, input } };
+            const step = await app.inject({ method: 'POST', url: path, payload: body, headers: { authorization: `Bearer ${installedToken}`,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: target.id, installationId, path, body, nonce: randomUUID(),
+                }) } });
+            expect(step.statusCode, step.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(step.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: custodian.id, target: machineTarget,
+                enrolledWorkflowRunStep: { runId, creationKey: requestId, pressed: true } });
+            const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                data: { clientType: 'machine-scoped', machineId: target.id,
+                    [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }), { handshake: { auth: { token: installedToken } } });
+            machineUpdateHandler(custodian.id, socket as unknown as Socket, { restrictedInstallationOnly: true, operationSocketBatchLimits: {
+                ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+            } });
+            const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+            const send = async (sessionId: string) => {
+                const sessionTarget = { kind: 'session' as const, sessionId };
+                const request = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: target.id, localId,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hi' },
+                        meta: withSessionInputRequest({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: {
+                            v: 2, kind: 'workflow_invocation', runId, invocationRecordId,
+                        } }, { v: 2, producer: 'workflow', caller: { kind: 'host' }, workflow,
+                            permission: { requestedPermissionCeiling: 'default' }, replyIntent: { mode: 'wait' } }) } },
+                    requestedAction: { v: 1, kind: 'send_now' }, reply: { mode: 'wait', workflow } });
+                const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+                const externalAction = { v: 1, authorization, target: sessionTarget, effectActionId: 'session.message.send',
+                    installationId, machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        target: sessionTarget, effectActionId: 'session.message.send', installationId, requestId,
+                        event, method: event, params: request, privateKey: keyPair.secretKey }) };
+                let response: unknown;
+                await getSocketHandler(socket, event)({ ...request, externalAction }, (value: unknown) => { response = value; });
+                return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+            };
+            expect(await send(local.id)).toEqual({ status: 'accepted', localId });
+            expect(await send(remote.id)).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable',
+                failureCause: { phase: 'session.input.machine_target_mismatch' } });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: remote.id } })).toBe(0);
+        }, { authentication: 'real' });
     });
 
     it.each(['Start', 'Send', 'Send to the computer', 'encrypted Send to the computer'] as const)('records the Session owner as the present sender for a signed %s', async action => {

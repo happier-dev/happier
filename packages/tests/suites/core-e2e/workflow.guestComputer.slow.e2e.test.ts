@@ -49,6 +49,7 @@ import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Sc
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
+import { createCliActionApprovalPresenter } from '../../../../apps/cli/src/cli/actions/createCliActionApprovalPresenter';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -1191,10 +1192,12 @@ async function guestSchedules(label: string, mode: Mode = 'encrypted', accessCla
 }
 
 it.each([
-  ...modes.map(mode => ({ mode, delivery: 'default' as const })),
-  { mode: 'plain', delivery: 'enqueue' } as const,
-])('finishes a guest Workflow that asks their running Session on a Restricted computer ($mode, $delivery)', async ({ mode, delivery }) => {
-  const { guest, machine, agent, act, namedAccount, askedFor, database } = await guestSchedules(`restricted-ask-${mode}-${delivery}`, mode, 'restricted');
+  ...modes.map(mode => ({ mode, delivery: 'default', source: 'App' }) as const),
+  { mode: 'plain', delivery: 'enqueue', source: 'App' } as const,
+  { mode: 'plain', delivery: 'send_now', source: 'App' } as const,
+  { mode: 'encrypted', delivery: 'default', source: 'CLI' } as const,
+])('finishes a guest Workflow that asks their running Session on a Restricted computer ($mode, $delivery, $source)', async ({ mode, delivery, source }) => {
+  const { guest, machine, agent, act, namedAccount, askedFor, database } = await guestSchedules(`restricted-ask-${mode}-${delivery}-${source}`, mode, 'restricted');
   database.close();
 
   await guest.withPersonActionClient(async (execute, _compose, openSession) => {
@@ -1217,7 +1220,15 @@ it.each([
     await waitFor(() => page.text().includes(ready), { context: 'the guest Session receives its warm-up reply' });
 
     const ask = `Please answer ${randomUUID()}`;
-    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
+    let start = execute;
+    if (source === 'CLI') {
+      const cli = await guest.actionsFromAccountCli();
+      const present = createCliActionApprovalPresenter({
+        actionId: 'workflow.run.start', json: false, envelopeKind: 'workflow.run.start', approve: true,
+      });
+      start = (actionId, input, context) => cli.executeWithApproval(actionId, input, present, context);
+    }
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act(start, 'workflow.run.start', {
       runId: randomUUID(), metadata: { title: 'Ask a running Session' },
       source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
         kind: 'action', id: 'ask', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
@@ -1225,7 +1236,7 @@ it.each([
           sessionId: { kind: 'literal', value: sessionId },
           message: { kind: 'literal', value: ask },
           reply: { kind: 'literal', value: 'wait' },
-          ...(delivery === 'enqueue' ? { requestedAction: { kind: 'literal', value: { v: 1, kind: delivery } } } : {}),
+          ...(delivery !== 'default' ? { requestedAction: { kind: 'literal', value: { v: 1, kind: delivery } } } : {}),
         },
       }] } },
     }));

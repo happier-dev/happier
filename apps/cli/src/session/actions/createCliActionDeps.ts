@@ -45,7 +45,7 @@ import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isReviewTryItComparisonActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { importBrowserProfileCookiesV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { importCliSavedSecretPasskeysForOperation } from './cliActionDeps/browserProfileLogins';
@@ -2139,13 +2139,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
       });
       if (refusal) return refusal;
       const demand = request.machineRuntimeDemand;
-      const usesAccountPending = request.actionId === 'session.message.send'
+      const usesAccountPending = request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
         && demand?.target.kind === 'session' && demand.target.sessionId === request.context.accountPendingSessionId;
       const wake = usesAccountPending ? null : await (await import('./cliActionDeps/managedMachineWake')).prepareCliManagedMachineWake(request, {
         localMachineId, reviewManagedExecForRemoteDispatch: params.reviewManagedExecForRemoteDispatch,
         provisionerAccount: { token: params.token, credentials: params.credentials, serverUrl: todoHomeBaseUrl },
         managedMachineAction: (readEffectiveDeps?.() ?? actionDeps).managedMachineAction,
         readSessionMachineId: async (target, context) => {
+          // This installation already runs the enrolled step. Home checks the Session's committed placement at Pending admission.
+          const enrolledRun = params.credentials?.pressedWorkflowRun;
+          if (request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && enrolledRun
+            && context.workflowSessionInput?.purpose === 'invocation' && context.workflowSessionInput.runId === enrolledRun.runId) return null;
           // The signed receiver has already resolved this exact Session's Machine.
           // Wake preparation consumes placement without opening owner metadata as the requester.
           if (context.externalActionExecutionAuthorization && context.externalActionTarget?.kind === 'session'
