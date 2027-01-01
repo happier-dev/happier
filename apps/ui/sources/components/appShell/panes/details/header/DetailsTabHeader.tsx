@@ -63,6 +63,8 @@ export type DetailsTabHeaderProps = Readonly<{
     leading?: React.ReactNode;
     titleControl?: React.ComponentProps<typeof PaneHeader>['titleControl'];
     titleTextStyle?: React.ComponentProps<typeof PaneHeader>['titleTextStyle'];
+    /** The body opens with this very title as its heading, so a phone's band keeps the small title instead of a second large one. */
+    bodyNamesItself?: boolean;
     meta?: readonly DetailsTabHeaderMetaFact[];
     /** A live status or presence leaf; its own subscription keeps ticking out of the header owner. */
     metaLeading?: React.ReactNode;
@@ -161,8 +163,9 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const stripMenu = useLentHeaderMenuRows();
     // On the navigation plane (a side panel standing on the canvas) the header takes the plane's paint.
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
-    // An entity page's navigation band on a phone stays a band; elsewhere a phone takes the large title.
-    const largeTitle = phone && !props.navigation;
+    // An entity page's navigation band on a phone stays a band, and so does one over a body that names itself;
+    // elsewhere a phone takes the large title.
+    const largeTitle = phone && !props.navigation && props.bodyNamesItself !== true;
     // The full width decides fit. A change after the compact layout settles asks for a fresh full measurement.
     const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0, compactActions: null as number | null });
     const actionsCompact = props.actionsFit === 'compact' && entityFit.root > 0 && entityFit.actions > 0

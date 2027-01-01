@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { AddressedArtifactRoute } from './AddressedArtifactRoute';
 import { ArtifactVersionChoice } from './ArtifactVersionChoice';
 import { ArtifactView } from './ArtifactView';
+import { artifactTextNamesItself } from './artifactBrowserModel';
 import type { ArtifactDetailsResource } from './artifactDetailsTab';
 import { artifactViewRoute } from './artifactViewRoute';
 
@@ -58,7 +59,7 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
     React.useEffect(() => { if (unnamed) onNamed(title); }, [unnamed, onNamed, title]);
     const choose = (bodyVersion: number) => props.onChooseVersion(bodyVersion, title);
     return <View style={styles.root}>
-        <DetailsTabHeader testID="artifact:tab" title={title}
+        <DetailsTabHeader testID="artifact:tab" title={title} bodyNamesItself={artifact !== null && artifactTextNamesItself(artifact) === true}
             actions={notFound || resource.bodyVersion === undefined ? undefined : <ArtifactVersionChoice artifactId={resource.artifactId} bodyVersion={resource.bodyVersion}
                 latestVersion={opened?.bodyVersion ?? artifact?.bodyVersion} home={props.lifetime?.scope} onChoose={choose} />}
             menuActions={notFound ? undefined : [{ id: 'page', title: t('artifacts.browser.openAsPage'), testID: 'artifact:tab.openAsPage',
