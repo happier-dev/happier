@@ -171,11 +171,18 @@ const ReviewSubjectCoverageV1Schema = z.union([
   ReviewCapturedCoverageV1Schema,
 ]);
 
+const ReviewTaskReturnBindingV1Schema = z.strictObject({
+  task: TaskResourceAddressV1Schema,
+  version: z.number().check(z.int(), z.nonnegative()),
+});
+export type ReviewTaskReturnBindingV1 = z.infer<typeof ReviewTaskReturnBindingV1Schema>;
+
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
   subject: z.optional(ReviewDocumentSubjectV1Schema),
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
+  taskReturn: z.optional(ReviewTaskReturnBindingV1Schema),
   subjectCoverage: z.optional(ReviewSubjectCoverageV1Schema),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
@@ -298,6 +305,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   /** The composed round can run in a child of the source Workflow. */
   roundWorkflowRunId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; originRunId?: string; reviewedHead?: string;
+  taskReturn?: ReviewTaskReturnBindingV1;
   subjectCoverage?: z.infer<typeof ReviewCapturedCoverageV1Schema>;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
@@ -562,6 +570,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.subject ? { subject: input.subject } : {}),
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
+            ...(input.taskReturn ? { taskReturn: input.taskReturn } : {}),
             ...(input.subjectCoverage ? { subjectCoverage: input.subjectCoverage } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...reviewerIds],

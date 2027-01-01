@@ -49,7 +49,7 @@ import { createLeveledSettingStartErrorV1, projectSessionDefaultsSharedTeamIdsV1
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
 import type { ReviewTryItComparisonAddressV1 } from '../../../reviews/reviewTryItV1.js';
-import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewTaskReturnV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
+import { bindReviewTaskReturnV1, captureReviewComparisonV1, dispatchReviewRoundAction, readReviewTaskReturnV1, readReviewTaskV1, saveReviewTaskCorrectionV1, takeReviewTaskReturnV1, readAdmittedImprovePlacementV1, readImproveCorrectionRoundV1, readReviewDocumentEditionV1, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { isWorkspacePathWithinRootV1, normalizeWorkspaceRootPathV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
 import { SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, hasAnyPendingScmChanges } from '../../../scm/index.js';
@@ -671,6 +671,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected', effectAttempted: false };
         }
         const documentSubject = reviewInput.subject;
+        const owningTask = !reviewInput.reviewRound ? reviewInput.owningTask : undefined;
+        // Pin the return before opening its edition or capturing its comparison.
+        const returnedTask = owningTask ? (await readReviewTaskV1(owningTask, ctx, executeHostChild)).todo : undefined;
         const isDocumentWorkflowReviewer = ctx.actionCaller?.kind === 'workflowRun'
           && reviewInput.reviewRoundSettlement === 'workflow' && Boolean(reviewInput.reviewReviewerId);
         if (documentSubject && reviewInput.reviewRound && !isDocumentWorkflowReviewer) {
@@ -889,6 +892,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             repository: pr.source.locator.repository, number: pr.source.locator.number }, headOid: pr.endpoints.after,
             ...(pr.pullRequest?.url === undefined ? {} : { url: pr.pullRequest.url }) } }
           : {};
+        const taskReturn = owningTask && returnedTask
+          ? bindReviewTaskReturnV1(owningTask, returnedTask, documentSubject, initialComparison) : undefined;
         const workflowReviewRound = reviewInput.reviewRoundSettlement === 'workflow' ? reviewInput.reviewRound : undefined;
         const workflowReviewerId = reviewInput.reviewReviewerId;
         const completedLaunchRefusals = (results: readonly Readonly<{ key: string; ok: boolean; errorCode?: string }>[]) => ({
@@ -972,6 +977,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(requestedBy ? { requestedBy } : {}),
               ...project,
               subjectKind,
+              ...(taskReturn ? { taskReturn } : {}),
               ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
               sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
               ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),
@@ -1207,6 +1213,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(requestedBy ? { requestedBy } : {}),
             ...project,
             subjectKind,
+            ...(taskReturn ? { taskReturn } : {}),
             ...(documentSubject && reviewedDocument ? { subject: documentSubject, title: reviewedDocument.title } : {}),
             sourceKind: creatingWorkflowRunId ? 'workflow' : 'direct',
             ...(ctx.actionCaller?.kind === 'workflowRun' ? { workflowId: ctx.actionCaller.workflowId } : {}),

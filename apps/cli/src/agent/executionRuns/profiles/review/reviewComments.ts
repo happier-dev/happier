@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1, type ReviewRoundTaskReturnBinderV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import type { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewDocumentEditionV1Schema, ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewKindsV1';
@@ -446,6 +446,7 @@ export function createReviewRunCommentService(deps: Readonly<{
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
       readDocumentEdition?: (request: Parameters<typeof readReviewDocumentEditionV1>[0]) => ReturnType<typeof readReviewDocumentEditionV1>;
+      bindTaskReturn?: (reviewId: string, ...args: Parameters<ReviewRoundTaskReturnBinderV1>) => ReturnType<ReviewRoundTaskReturnBinderV1>;
       signal?: AbortSignal;
     }>, scope?: ReviewNewRoundScopeV1, subject?: ReviewDocumentSubjectV1) {
       const { reviewRecords } = readPorts(run);
@@ -464,6 +465,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (document && !document.ok) throw createActionExecuteFailureError(document);
       const reviewInput = document ? { ...retainedInput, subject: document.subject } : retainedInput;
       const cwd = run.launch?.cwd ?? deps.cwd;
+      const bindTaskReturn = captureOptions?.bindTaskReturn;
       const prepare = async () => {
         const captured = reviewInput.comparisonId ? await readCapturedScmComparison({ cwd,
           comparisonId: reviewInput.comparisonId, ...(run.sessionId ? { sessionId: run.sessionId } : {}) }) : null;
@@ -479,6 +481,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             ...(run.sessionId ? { sessionId: run.sessionId } : {}) } } : {}),
           previousRoundContext: { ...(scope === undefined ? {} : { scope }) },
         }, { reviewRecords, cwd, sourceKind: 'direct', startedAt: Date.now(), signal: captureOptions?.signal,
+          bindTaskReturn: bindTaskReturn && ((subject, comparison) => bindTaskReturn(reviewRound.reviewId, subject, comparison)),
           ...(deps.scope.workspace ? { comparisonTarget: { kind: 'machine', machineId: deps.scope.workspace.machineId } } : {}),
           captureComparison: async input => (await captureComparison(input)).comparison,
           captureRange: async input => {

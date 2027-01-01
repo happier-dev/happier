@@ -1,3 +1,8 @@
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actions/actionIdsReviewHumanV1.js';
+import { ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
 import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
 import { ReviewCommentListActionRequestV1Schema } from '../reviews/comments/actions.js';
@@ -811,38 +816,60 @@ describe('Internal Task Action revisions', () => {
     expect(rows.get('todo.task')).toEqual(edited);
   });
 
-  it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone'] as const)(
-    'takes the returned Task through an actual Document Review correction: %s', async scenario => {
-      const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take'].includes(scenario);
+  it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone',
+    'other_pr_apply', 'other_pr_give', 'same_pr_apply', 'same_pr_give', 'pr_replay', 'pr_give_replay',
+    'same_document_apply', 'same_document_give', 'document_new_round', 'pr_new_round_apply', 'pr_new_round_give', 'pr_new_round_replaced',
+    'pr_before_return', 'revision_range_at_return', 'document_new_edition', 'pr_start_task_unavailable'] as const)(
+    'takes the returned Task through an actual Review correction: %s', async scenario => {
+      const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take',
+        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'same_document_give', 'pr_new_round_give'].includes(scenario);
+      const pullRequest = scenario.includes('_pr_') || scenario.startsWith('pr_');
+      const prUrl = 'https://github.com/acme/reviews/pull/';
+      const prSource = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/reviews', number: 42 } } as const;
+      const headSha = '2'.repeat(40);
+      const baseOid = '1'.repeat(40);
+      const range = scenario === 'revision_range_at_return';
+      const source = range ? { kind: 'revisionRange', baseOid, headOid: headSha } as const : prSource;
+      const scm = pullRequest || range;
+      const beforeReturn = range || scenario === 'pr_before_return';
+      let captureHead = headSha;
+      let bodyVersion = 1;
       const fixture = planGraphFixture();
       const scope = { serverId: 'home', accountId: 'account' };
       const worker = { sessionId: 'worker' };
       const task = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof worker) =>
-        executeInternalTaskAction({ actionId, input, scope, claimant, port: fixture.port, createId: () => 'task', requireCurrent() {} });
+        executeInternalTaskAction({ actionId, input, scope, claimant, port: fixture.port, createId: () => 'task', requireCurrent() {},
+          linkedEvidence: {
+            readPullRequest: async ({ prRef }) => ({ url: prRef.url, state: 'open', headBranch: 'topic', headSha: captureHead }),
+            compareCommit: async () => undefined, readDeployment: async () => null,
+          },
+        });
       const created = await task('tasks.internal.create', { fields: { title: 'Update the guide' } });
       if (created.status !== 'applied' || !('todo' in created)) throw new Error('Task was not created');
       const taskId = created.todo.id;
-      const returned = async (version: number, bodyVersion: number, replaceAttempt?: typeof worker) => {
-        const take = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'started',
-          claim: { kind: 'take', attemptBinding: worker, ...(replaceAttempt ? { replaceAttempt } : {}), takeKey: 'work-' + bodyVersion } });
-        if (take.status !== 'applied' || !('todo' in take)) throw new Error('Task was not taken: ' + JSON.stringify(take));
-        const result = await task('tasks.internal.transition', { taskId, expectedVersion: take.todo.version, state: 'ready_for_review',
-          claim: { kind: 'result', results: [{ artifactId: 'guide', bodyVersion }] } }, worker);
-        if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned');
+      const returned = async (version: number, work: { prNumber: number; second?: true; existingAttempt?: typeof worker;
+        replaceAttempt?: typeof worker }) => {
+        let attempt = work.existingAttempt;
+        if (!attempt) {
+          const newAttempt = { ...worker, runId: work.replaceAttempt ? 'third-run' : work.second ? 'second-run' : 'first-run' };
+          const replaceAttempt = work.replaceAttempt ?? (work.second ? { ...worker, runId: 'first-run' } : undefined);
+          const take = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'started',
+            claim: { kind: 'take', attemptBinding: newAttempt, ...(replaceAttempt ? { replaceAttempt } : {}), takeKey: newAttempt.runId } });
+          if (take.status !== 'applied' || !('todo' in take)) throw new Error('Task was not taken: ' + JSON.stringify(take));
+          version = take.todo.version;
+          attempt = newAttempt;
+        }
+        const result = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'ready_for_review',
+          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: prUrl + work.prNumber, headSha: captureHead } } }
+            : { results: [{ artifactId: 'guide', bodyVersion }] }) } }, attempt);
+        if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned: ' + JSON.stringify(result));
         return result.todo;
       };
-      const firstReturn = await returned(created.todo.version, 1);
-      const subject = firstReturn.results?.[0];
-      if (!subject) throw new Error('Task did not return a Document');
-      const reviewId = 'guide-review';
+      let firstReturn = beforeReturn ? created.todo : await returned(created.todo.version, { prNumber: 42 });
+      const subject = { kind: 'document' as const, artifactId: 'guide', bodyVersion: 1 };
+      const owningTask = { ownerAccountId: created.scope.accountId, taskId };
       const records = createInMemoryReviewRecordPortV1();
-      await records.start({ reviewId, title: 'Guide Review', subjectKind: 'document', sourceKind: 'direct',
-        subject: { kind: 'document', ...subject },
-        ...(scenario === 'page_give' || scenario === 'standalone' ? {} : { owningTask: { ownerAccountId: created.scope.accountId, taskId } }),
-        reviewerIds: ['reviewer'], startedAt: 1, initialState: 'completed' });
-      const metadata = records.readMetadata(reviewId);
-      if (!metadata) throw new Error('Review was not written');
-      const comments = Array.from({ length: 20 }, (_, index) => {
+      const makeComments = (reviewId: string) => Array.from({ length: 20 }, (_, index) => {
         const id = 'finding-' + index;
         return ReviewCommentV1Schema.parse({ v: 1, id, threadId: id, reviewId, accountId: scope.accountId,
           runId: 'review-run', findingId: id, findingIdentity: (index + 1).toString(16).padStart(64, '0'),
@@ -851,22 +878,20 @@ describe('Internal Task Action revisions', () => {
           anchor: { kind: 'finding', runId: 'review-run', findingId: id }, snapshot: { kind: 'none', capturedAt: 1 },
           author: { kind: 'user', userId: scope.accountId } });
       });
-      const recordKey = deriveSessionRecordAssociationKeyV1({
-        accountId: scope.accountId, record: { kind: 'reviewHandover', id: `${reviewId}:${metadata.currentRoundOrdinal}` },
-      });
+      const context = { serverId: scope.serverId, runtimeAccountId: scope.accountId, defaultSessionMachineId: 'machine',
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
       const deliveries = new Map<string, string>();
       const history = new Set<string>();
       let lostReply = scenario === 'lost_reply';
       let starts = 0;
       let loseTake = scenario === 'lost_take' || scenario === 'failed_retry_read' || scenario === 'new_fix_lost_take';
-      let failRead = false;
+      let failRead = scenario === 'pr_start_task_unavailable';
       let failMessage = scenario === 'failed_message';
       const handoverSession = 'next-worker';
       const executionTarget = { serverId: scope.serverId, machineId: 'machine' };
-      if (scenario === 'held_give') {
-        expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
-      }
       let summaryReads = 0;
+      let transitions = 0;
+      let taskReads = 0;
       const executor = createActionExecutor({
         readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
         prepareSessionSpawnNewInput: async input => ({
@@ -876,12 +901,44 @@ describe('Internal Task Action revisions', () => {
           defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
         }),
         reviewRecords: () => records,
-        homeDomainAction: async () => {
+        resolveApiTokenGrantSessionMachineId: async () => 'machine',
+        artifactAction: async ({ actionId }) => {
+          expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
+          return { artifact: { artifactId: subject.artifactId, ownerAccountId: scope.accountId, access: 'owner', publicAudience: 'none',
+            header: { v: 1, title: 'Guide', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
+            body: JSON.stringify({ v: 1, markdown: 'The guide.', createdAtMs: 1, updatedAtMs: 2 }),
+            revision: { headerVersion: 1, bodyVersion }, seq: 1, createdAt: 1, updatedAt: 2,
+          } };
+        },
+        scmActionExecute: async ({ actionId, input }) => {
+          expect(actionId).toBe('scm.diffSummary.capture');
+          return { success: true, comparison: { id: (captureHead === headSha ? 'a' : 'b').repeat(64), source,
+            repository: { rootPath: '/repo' }, endpoints: { before: baseOid, after: captureHead },
+            ...(pullRequest ? { pullRequest: { baseOid, url: prUrl + prSource.locator.number } } : {}),
+            inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+              generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }] },
+          }, metadata: { source, sourceKey: 'selected-pr' } };
+        },
+        homeDomainAction: async ({ actionId, input }) => {
+          const humanState = (reviewId: string, roundOrdinal: number) => ({
+            reviewId, roundOrdinal, requests: [], verdicts: [], needsYou: {
+              reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+              pendingDecisions: false, canSubmitVerdict: true,
+            },
+          });
+          if (actionId === REVIEW_HUMAN_ACTION_IDS_V1.setReviewers) {
+            const { reviewId, roundOrdinal } = ReviewReviewersSetInputV1Schema.parse(input);
+            return humanState(reviewId, roundOrdinal);
+          }
+          expect(actionId).toBe('review.get');
           summaryReads++;
-          return { review: { ...metadata, reviewId, createdAt: 1, updatedAt: 1,
-            counts: { total: comments.length, needsDecision: 0 } } };
+          const metadata = records.readMetadata(reviewId)!;
+          return { review: { ...metadata, ...(scenario === 'page_give' ? { owningTask: undefined } : {}), reviewId, createdAt: 1, updatedAt: 1,
+            counts: { total: comments.length, needsDecision: 0 } },
+          human: humanState(reviewId, metadata.currentRoundOrdinal) };
         },
         reviewCommentAction: async ({ input }) => {
+          const metadata = records.readMetadata(reviewId)!;
           const { commentIds: selected, includeTaskLink } = ReviewCommentListActionRequestV1Schema.parse(input);
           return { items: comments.filter(comment => !selected || selected.includes(comment.id)), cursor: null,
             ...(includeTaskLink && metadata.owningTask
@@ -891,10 +948,12 @@ describe('Internal Task Action revisions', () => {
           if (actionId === 'tasks.internal.transition' && context.runtimeAccountId !== scope.accountId) {
             return { status: 'refused', reason: 'resource_permission_denied' };
           }
+          if (actionId === 'tasks.internal.read') taskReads++;
           if (actionId === 'tasks.internal.read' && failRead) {
             failRead = false;
             throw new Error('Task Home unavailable during retry');
           }
+          if (actionId === 'tasks.internal.transition') transitions++;
           const outcome = await task(actionId, input, claimant);
           if (actionId === 'tasks.internal.transition' && loseTake && outcome.status === 'applied') {
             loseTake = false;
@@ -943,11 +1002,90 @@ describe('Internal Task Action revisions', () => {
           return { status: 'accepted', localId };
         },
       });
+      const started = await executor.execute('review.start', {
+        ...(scm ? { source, cwd: '/repo', sessionId: worker.sessionId } : { sessionId: worker.sessionId, scope: 'document', subject }),
+        instructions: 'Review the returned work.',
+        reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }],
+        ...(scenario === 'standalone' ? {} : { owningTask }),
+      }, context);
+      if (scenario === 'pr_start_task_unavailable') failRead = false;
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 1 } } });
+      if (!started.ok) throw new Error('Review did not start');
+      const firstRound = ReviewRoundBindingV1Schema.parse((started.result as { reviewRound: unknown }).reviewRound);
+      const { reviewId } = firstRound;
+      let { roundOrdinal } = firstRound;
+      const comments = makeComments(reviewId);
       const selected = comments.slice(0, 2).map(comment => comment.id);
       const press = (actionRequestId: string, commentIds = selected) => executor.execute('review.apply', {
-        reviewId, sessionId: worker.sessionId, commentIds,
+        reviewId, roundOrdinal, sessionId: worker.sessionId, commentIds,
       }, { serverId: scope.serverId, runtimeAccountId: scenario === 'read_only' ? 'reader' : scope.accountId,
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
+      if (beforeReturn) firstReturn = await returned(firstReturn.version, { prNumber: 42 });
+      let replacement = firstReturn;
+      if (scenario.startsWith('pr_new_round_') || scenario === 'document_new_edition') {
+        expect(await press('round-one')).toMatchObject({ ok: true });
+        expect(deliveries.size).toBe(1);
+        const live = await task('tasks.internal.read', { taskId });
+        if (live.status !== 'applied' || !('todo' in live) || !live.todo.attemptBinding) throw new Error('Fix did not take the Task');
+        if (pullRequest) captureHead = '3'.repeat(40);
+        else bodyVersion = 2;
+        replacement = await returned(live.todo.version, { prNumber: 42, existingAttempt: live.todo.attemptBinding });
+        deliveries.clear();
+        history.clear();
+        transitions = 0;
+      }
+      if (scenario.startsWith('pr_new_round_') || scenario === 'document_new_round' || scenario === 'document_new_edition') {
+        const readsBeforeRound = taskReads;
+        const next = pullRequest ? await executor.execute('review.prepare_round', {
+          reviewRound: firstRound, previousRoundContext: {},
+          reviewInput: { source, cwd: '/repo', sessionId: worker.sessionId, instructions: 'Review the revised work.',
+            reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }] },
+          comparisonCapture: { source, cwd: '/repo', sessionId: worker.sessionId },
+        }, context) : await executor.execute('review.new_round', { reviewId, subject: { ...subject, bodyVersion } }, context);
+        expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
+        if (!next.ok) throw new Error('Review did not continue');
+        ({ roundOrdinal } = ReviewRoundBindingV1Schema.parse((next.result as { reviewRound: unknown }).reviewRound));
+        if (scenario === 'pr_new_round_replaced') {
+          expect.soft(taskReads - readsBeforeRound, 'Task reads to start round 2').toBe(1);
+          expect.soft((await records.read(reviewId))?.rounds[1]?.taskReturn, 'round 2 sealed return').toEqual({
+            task: owningTask, version: replacement.lastReturned?.version,
+          });
+        }
+      }
+      const metadata = records.readMetadata(reviewId)!;
+      const recordKey = deriveSessionRecordAssociationKeyV1({
+        accountId: scope.accountId, record: { kind: 'reviewHandover', id: `${reviewId}:${roundOrdinal}` },
+      });
+      if (scenario === 'held_give') {
+        expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+      }
+      const replaced = scenario === 'moved_on' || scenario.startsWith('same_') || scenario.startsWith('other_pr_');
+      if (replaced) {
+        bodyVersion = scenario === 'moved_on' ? 2 : 1;
+        replacement = await returned(firstReturn.version, { prNumber: scenario.startsWith('other_pr_') ? 43 : 42, second: true });
+        expect(replacement.lastReturned?.version).not.toBe(firstReturn.lastReturned?.version);
+      }
+      if (scenario === 'pr_new_round_replaced') {
+        const reviewedReturn = replacement.lastReturned!;
+        replacement = await returned(replacement.version, { prNumber: 42, replaceAttempt: reviewedReturn.by });
+        expect(replacement.lastReturned?.by).not.toEqual(reviewedReturn.by);
+      }
+      // Corrections reopen the sealed Review and read the saved Task through their normal ports.
+      expect((await records.read(reviewId))?.rounds[roundOrdinal - 1]).toMatchObject(scm
+        ? { reviewedHead: captureHead }
+        : { subject: { ...subject, bodyVersion: replaced ? 1 : bodyVersion } });
+      if (scm) expect(replacement.handoff?.prRef).toMatchObject({
+        headSha: captureHead, url: prUrl + (scenario.startsWith('other_pr_') ? 43 : 42),
+      });
+      const stale = replaced || scenario === 'pr_new_round_replaced';
+      const expectUntouched = async (result: ActionExecuteResult) => {
+        expect(result).toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
+        expect(transitions).toBe(0);
+        expect(starts).toBe(0);
+        expect(deliveries.size).toBe(0);
+        expect(history.size).toBe(0);
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: replacement });
+      };
       if (scenario === 'new_fix_lost_take') {
         const fix = (actionRequestId: string) => executor.execute('review.apply', {
           reviewId, roundOrdinal: metadata.currentRoundOrdinal, task: metadata.owningTask,
@@ -963,7 +1101,7 @@ describe('Internal Task Action revisions', () => {
         expect(retry).toMatchObject({ ok: true, result: { status: 'spawned',
           spawn: { sessionId: handoverSession, initialInput: { status: 'accepted' } } } });
         expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
-          state: 'started', version: firstReturn.version + 1, attemptBinding: { sessionId: handoverSession },
+          state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession },
         } });
         expect(deliveries.size).toBe(1);
         return;
@@ -978,6 +1116,21 @@ describe('Internal Task Action revisions', () => {
         }, { serverId: scope.serverId, runtimeAccountId: scope.accountId, surface: 'ui', authority: 'present_user',
           actionCaller: { kind: 'host' }, actionRequestId: creationKey });
         const first = await handOver('first-start');
+        if (stale) {
+          await expectUntouched(first);
+          return;
+        }
+        if (scenario === 'pr_give_replay' || scenario === 'pr_new_round_give') {
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { sessionId: handoverSession,
+            initialInput: { status: 'accepted' } } });
+          await expect(handOver('first-start')).resolves.toMatchObject({ ok: true, result: { sessionId: handoverSession } });
+          expect(deliveries.size).toBe(1);
+          expect(history.size).toBe(1);
+          expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+            state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession },
+          } });
+          return;
+        }
         if (scenario === 'held_give') {
           expect(first).toMatchObject({ ok: false, errorCode: 'on_hold' });
           expect(starts).toBe(0);
@@ -999,7 +1152,7 @@ describe('Internal Task Action revisions', () => {
           expect(starts, JSON.stringify(first)).toBe(1);
           if (scenario === 'failed_start_then_retry') {
             expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
-              state: 'ready_for_review', version: firstReturn.version, results: [subject],
+              state: 'ready_for_review', version: firstReturn.version, results: [{ artifactId: subject.artifactId, bodyVersion: subject.bodyVersion }],
             } });
           } else {
             expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
@@ -1021,12 +1174,11 @@ describe('Internal Task Action revisions', () => {
         expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { type: 'success',
           sessionId: handoverSession, initialInput: { status: 'accepted' } } });
         expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
-          state: 'started', version: firstReturn.version + 1, attemptBinding: { sessionId: handoverSession }, results: [subject],
+          state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession }, results: [{ artifactId: subject.artifactId, bodyVersion: subject.bodyVersion }],
         } });
         expect(deliveries.size).toBe(1);
         return;
       }
-      if (scenario === 'moved_on') await returned(firstReturn.version, 2, firstReturn.lastReturned?.by);
       const outcome = await press('first-press', scenario === 'empty' ? [] : selected);
       if (scenario === 'standalone') {
         expect(outcome).toMatchObject({ ok: true });
@@ -1034,9 +1186,13 @@ describe('Internal Task Action revisions', () => {
         expect(deliveries.size).toBe(1);
         return;
       }
-      if (scenario === 'empty' || scenario === 'moved_on' || scenario === 'read_only') {
+      if (stale) {
+        await expectUntouched(outcome);
+        return;
+      }
+      if (scenario === 'empty' || scenario === 'read_only') {
         expect(outcome).toMatchObject(scenario === 'empty' ? { ok: true, result: { status: 'unchanged' } }
-          : { ok: false, errorCode: scenario === 'moved_on' ? 'task_claim_lost' : 'resource_permission_denied' });
+          : { ok: false, errorCode: 'resource_permission_denied' });
         expect(deliveries.size).toBe(0);
         expect(history.size).toBe(0);
         expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review' } });
@@ -1048,6 +1204,7 @@ describe('Internal Task Action revisions', () => {
       } else {
         expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
       }
+      if (scenario === 'pr_replay' || scenario === 'pr_new_round_apply') await expect(press('first-press')).resolves.toMatchObject({ ok: true });
       expect(deliveries.size).toBe(1);
       expect(history.size).toBe(1);
       const [message] = deliveries.values();
@@ -1060,7 +1217,7 @@ describe('Internal Task Action revisions', () => {
         expect(deliveries.size).toBe(2);
         expect(history.size).toBe(2);
       }
-      expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { version: firstReturn.version + 1 } });
+      expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { version: replacement.version + 1 } });
     });
 
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {

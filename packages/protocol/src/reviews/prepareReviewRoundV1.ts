@@ -8,7 +8,7 @@ import type { ReviewDocumentEditionRequestV1, ReviewDocumentSubjectV1 } from './
 import { RpcError } from '../rpc/errors.js';
 import { isJsonObject } from '../json/strictJsonValue.js';
 import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
-  type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1 } from './reviewArtifactV1.js';
+  type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1, type ReviewSourceKindV1, type ReviewTaskReturnBindingV1 } from './reviewArtifactV1.js';
 import type { ReviewEarlierFindingV1, ReviewPrepareRoundInputV1, ReviewPreparedRoundV1 } from './reviewRoundActionsV1.js';
 import { ReviewCommentListActionRequestV1Schema, ReviewCommentListResponseV1Schema, type ReviewCommentListActionRequestV1 } from './comments/actions.js';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
@@ -167,9 +167,14 @@ function readCapturedSubjectCoverage(inventory: ScmComparison['inventory'] | und
   return { totalFiles, lineChanges: { additions, deletions } };
 }
 
+export type ReviewRoundTaskReturnBinderV1 = (
+  subject: ReviewDocumentSubjectV1 | undefined, comparison: ScmComparison | undefined,
+) => Promise<ReviewTaskReturnBindingV1 | undefined>;
+
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
+  bindTaskReturn?: ReviewRoundTaskReturnBinderV1;
   workflowRunId?: string;
   captureComparison: (input: ScmComparisonCaptureInput, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmComparison>;
   captureRange?: (input: Parameters<CaptureRoundRange>[0], target: ReviewRoundComparisonCaptureV1['target']) => Promise<RangeCapture>;
@@ -222,12 +227,14 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
     }
   }
   const subjectCoverage = readCapturedSubjectCoverage(scopeInventory ?? comparison?.inventory);
+  const taskReturn = await deps.bindTaskReturn?.(subject, comparison);
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
     ...(subjectCoverage ? { subjectCoverage } : {}),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
       : comparison ? 'comparison' : 'repository',
     ...(subject ? { subject } : {}),
+    ...(taskReturn ? { taskReturn } : {}),
     sourceKind: 'direct', reviewerIds: [], reviewedHead: readReviewedHead(comparison),
     ...(comparison && retained ? { comparisonId: comparison.id, comparisonCapture: { ...retained,
       input: { ...retained.input, source: comparison.source, comparisonId: comparison.id } } } : {}),
@@ -328,6 +335,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   readHistory?: ReadRoundHistory;
   captureRange?: CaptureRoundRange;
   listComments?: (input: ReviewCommentListActionRequestV1) => Promise<unknown>;
+  bindTaskReturn?: ReviewRoundTaskReturnBinderV1;
   /** The names a later round shows; without it the round keeps the names admitted before. */
   readReviewerIdentities?: (input: ReviewStartInput) => Promise<ReturnType<typeof reviewReviewerIdentitiesForStartV1>>;
   cwd?: string;
@@ -427,6 +435,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const title = ('reviewStart' in input ? input.reviewStart.title : undefined)
     ?? preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
   const subjectCoverage = readCapturedSubjectCoverage(scopeInventory ?? comparison?.inventory);
+  const taskReturn = isNewRound && (!pinnedRound || retryFailedTryIt) ? await deps.bindTaskReturn?.(subject, comparison) : undefined;
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
     ...(subjectCoverage ? { subjectCoverage } : {}),
     title, reviewerIds, tryItReviewerIds,
@@ -442,6 +451,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
       : comparison ? 'comparison' : 'repository',
     ...(subject ? { subject } : {}),
+    ...(taskReturn ? { taskReturn } : {}),
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
     ...(subjectCoverage ? { subjectCoverage } : {}),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
