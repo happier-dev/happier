@@ -4,7 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { ResultRow, ResultSheet } from '@/components/results/ReturnedResults';
-import { createTaskReturnEditionApproval } from '@/sync/ops/discussions/returnTaskEdition';
+import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+import { createTaskReturnEditionApproval, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -23,11 +24,20 @@ const DRAFT_LINES = 6;
 const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_OMISSIONS: ReadonlySet<string> = new Set();
 
+/** The copies this request's answers opened to the readers, by copy id, and whether its last answer was refused. */
+type OpenedCopies = Readonly<{
+    requestId: string;
+    refused: boolean;
+    copies: ReadonlyMap<string, Readonly<{ title: string; opened: true | 'perhaps' }>>;
+}>;
+
 /**
  * What has to be in view before a Task's result is posted: where it goes and who can read it there. Post carries the
- * readers that were shown, so the Home refuses it when there are more by then. Null for every other draft.
+ * readers that were shown, so the Home refuses it when there are more by then. No review for every other draft.
+ * The copies open before the post goes out and stay open when it is refused, also once the request is settled:
+ * `copiesOpen` says so until the next answer.
  */
-export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | null, serverId: string | null) {
+export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | null, serverId: string | null, requestId: string) {
     const discussionId = draft?.returnedTask ? draft.discussionId : null;
     const address = React.useMemo(() => discussionId && serverId ? { serverId } : null, [discussionId, serverId]);
     const { repository, supportResolving, accountId, scope } = useHomeDiscussionRepository(address);
@@ -50,9 +60,25 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
             return { subject, omitted: next };
         });
     }, [subject]);
+    const [openedCopies, setOpenedCopies] = React.useState<OpenedCopies | null>(null);
+    const setRefused = React.useCallback((refused: boolean) => setOpenedCopies(previous =>
+        previous?.requestId === requestId ? { ...previous, refused } : previous), [requestId]);
+    const onOpened = React.useCallback((opened: true | 'perhaps', { copyId, title: copyTitle }: TaskReturnEdition) => setOpenedCopies(previous => {
+        const copies = new Map(previous?.requestId === requestId ? previous.copies : undefined);
+        copies.set(copyId, { title: copyTitle, opened: copies.get(copyId)?.opened === true ? true : opened });
+        return { requestId, refused: false, copies };
+    }), [requestId]);
+    /** An answer didn't get through: what it left open is said, and new readers are shown before the next one. */
+    const refused = React.useCallback((error: unknown) => {
+        setRefused(true);
+        if (readApprovalDecisionFailure(error)?.errorCode === 'discussion_audience_changed') retry();
+    }, [retry, setRefused]);
     const editions = draft?.returnedEditions;
-    return React.useMemo(() => discussionId === null ? null : {
-        discussionTitle: title ?? t('session.collaboration.discussion.encryptedTitle'),
+    const discussionTitle = title ?? t('session.collaboration.discussion.encryptedTitle');
+    const copiesOpen = openedCopies?.requestId === requestId && openedCopies.refused
+        ? describeOpenedCopies(openedCopies.copies, discussionTitle) : null;
+    const review = React.useMemo(() => discussionId === null ? null : {
+        discussionTitle,
         readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId, audience.cannotOpen) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
         // Named before the answer, so one reader who holds no key yet doesn't keep the result from the others.
@@ -61,29 +87,45 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
         draftUnavailable: editions === null,
         loading: audience.status === 'loading' || !repository && supportResolving,
         prepareApprove: audience.status !== 'ready' || !editions ? null
-            : editions.every(edition => omitted.has(edition.copyId)) ? async () => ({ narrowedInput: {
-                reviewedAudience: audience.receipt, ...(omitted.size ? { omittedEditionIds: [...omitted] } : {}) } })
-            : repository && prepareEditions ? () => prepareEditions({
-                shown: audience.roster, reviewedAudience: audience.receipt, editions, omitted, closedTo,
-                readCurrent: () => repository.participants(discussionId, undefined, true, audience.receipt),
-            }).catch((error: unknown) => {
-                // Somebody's key went since: the review names them before the next answer.
-                if (error instanceof EditionReadersWithoutKeyError) retry();
-                throw error;
-            }) : null,
+            : editions.every(edition => omitted.has(edition.copyId)) ? async () => {
+                setRefused(false);
+                return { narrowedInput: {
+                    reviewedAudience: audience.receipt, ...(omitted.size ? { omittedEditionIds: [...omitted] } : {}) } };
+            }
+            : repository && prepareEditions ? () => {
+                setRefused(false);
+                return prepareEditions({
+                    shown: audience.roster, reviewedAudience: audience.receipt, editions, omitted, closedTo, onOpened,
+                    readCurrent: () => repository.participants(discussionId, undefined, true, audience.receipt),
+                }).catch((error: unknown) => {
+                    // Somebody's key went since: the review names them before the next answer.
+                    if (error instanceof EditionReadersWithoutKeyError) retry();
+                    throw error;
+                });
+            } : null,
         omitted, toggleEdition, retry,
-    }, [accountId, audience, closedTo, discussionId, editions, omitted, prepareEditions, repository, retry, supportResolving, title, toggleEdition, unsaid]);
+    }, [accountId, audience, closedTo, discussionId, discussionTitle, editions, omitted, onOpened, prepareEditions, repository, retry, setRefused, supportResolving, toggleEdition, unsaid]);
+    return { review, copiesOpen, refused };
 }
 
-export type DiscussionTaskReturnReviewState = NonNullable<ReturnType<typeof useDiscussionTaskReturnReview>>;
+function describeOpenedCopies(copies: OpenedCopies['copies'], discussionTitle: string): string {
+    const all = [...copies.values()];
+    return [...all.filter(copy => copy.opened === true).map(copy =>
+        t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title: copy.title || t('artifacts.untitled') })),
+        all.some(copy => copy.opened === 'perhaps') ? t('keptPages.snapshotCopyMayWait', { title: discussionTitle }) : null].filter(Boolean).join(' ');
+}
 
-type ReviewProps = Readonly<{ testID: string; draft: DiscussionDraftApproval; review: DiscussionTaskReturnReviewState }>;
+export type DiscussionTaskReturnReviewState = NonNullable<ReturnType<typeof useDiscussionTaskReturnReview>['review']>;
 
-/** On the request's page: the result as it would be posted, and under it where it goes and who can read it. */
-export function DiscussionTaskReturnReview(props: ReviewProps) {
+type ReviewProps = Readonly<{ testID: string; draft: DiscussionDraftApproval; review: DiscussionTaskReturnReviewState; copiesOpen: string | null }>;
+
+/** On the request's page: the result as it would be posted, and under it where it goes and who can read it. Once it is settled, only which copies are open. */
+export function DiscussionTaskReturnReview({ draft, review, copiesOpen, testID }: Pick<ReviewProps, 'testID' | 'copiesOpen'>
+    & Readonly<{ draft: DiscussionDraftApproval | null; review: DiscussionTaskReturnReviewState | null }>) {
+    if (!draft || !review) return <CopiesOpen testID={testID} text={copiesOpen} />;
     return <View style={styles.review}>
-        <DraftResult {...props} />
-        <DiscussionTaskReturnFacts testID={props.testID} review={props.review} />
+        <DraftResult testID={testID} draft={draft} review={review} />
+        <DiscussionTaskReturnFacts testID={testID} review={review} copiesOpen={copiesOpen} />
     </View>;
 }
 
@@ -104,11 +146,11 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
             <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('session.collaboration.discussion.work.draft')} />
         </>}>
         <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} review={props.review} /></SurfaceCard>
-        {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} inThread={{ readersChanged: props.readersChanged }} />)}
+        {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} copiesOpen={props.copiesOpen} inThread={{ readersChanged: props.readersChanged }} />)}
     </DiscussionDraftFrame>;
 }
 
-function DraftResult({ draft, review, testID }: ReviewProps) {
+function DraftResult({ draft, review, testID }: Omit<ReviewProps, 'copiesOpen'>) {
     return <>
         {draft.returnedTask ? <DiscussionTaskEyebrow testID={`${testID}-task`} title={draft.returnedTask.title} /> : null}
         {draft.answer ? <DiscussionTaskResultWords testID={testID} words={draft.answer} lines={DRAFT_LINES} /> : null}
@@ -125,7 +167,7 @@ function DraftResult({ draft, review, testID }: ReviewProps) {
 }
 
 /** In the thread the header already says where this is and who reads it, so only what it doesn't say joins the first line. */
-function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState; inThread?: Readonly<{ readersChanged: boolean }> }>) {
+function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState; copiesOpen: string | null; inThread?: Readonly<{ readersChanged: boolean }> }>) {
     const { review, testID, inThread } = props;
     const unavailable = !review.readers && !review.loading;
     const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || review.unable || unavailable;
@@ -142,7 +184,12 @@ function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: Dis
             {review.copyClosedTo ? <Fact testID={`${testID}-closed-to`} icon="lock" text={review.copyClosedTo} /> : null}
             {review.draftUnavailable ? <Fact testID={`${testID}-draft-unavailable`} icon="warning-circle"
                 text={t('approvals.cannotRun')} /> : null}
+            <CopiesOpen testID={testID} text={props.copiesOpen} />
         </View>;
+}
+
+function CopiesOpen({ testID, text }: Readonly<{ testID: string; text: string | null }>) {
+    return text ? <Fact testID={`${testID}-copies-open`} icon="eye" text={text} /> : null;
 }
 
 function Fact(props: Readonly<{ testID: string; icon: IconName; text: string }>) {

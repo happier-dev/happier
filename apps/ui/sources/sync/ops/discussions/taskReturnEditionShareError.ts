@@ -4,7 +4,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 export type RefusedReader = Readonly<{ name: string | null; person: boolean }>;
 
 export class TaskReturnEditionShareError extends Error {
-    constructor(readonly title: string, readonly failure: ActionExecuteFailure, /** Some of the people can open the copy already. */ readonly opened: boolean,
+    constructor(readonly title: string, readonly failure: ActionExecuteFailure,
         /** Whom the Home doesn't give it to, where it names them here. */ readonly reader: RefusedReader | null = null) {
         super(failure.error, { cause: failure });
     }

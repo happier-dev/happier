@@ -4601,7 +4601,8 @@ it('leaves a failed Post with its own draft when the next one takes its place', 
     }
 });
 
-it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview'] as const)(
+it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview',
+    'post refused', 'post refused in the Session', 'post refused for good'] as const)(
     'reviews the Task’s named edition before deciding (%s)', async scenario => {
         const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
         const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
@@ -4680,13 +4681,30 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
             } }) };
         } });
         const decisions: unknown[] = [];
+        // The Home refuses the post once the copy is open: somebody joined meanwhile, or the Discussion was archived.
+        const postRefusal = !scenario.startsWith('post refused') ? null : scenario === 'post refused for good'
+            ? { errorCode: 'discussion_archived', error: 'discussion_archived', effectAttempted: false }
+            : { errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
         // A failure without words of its own.
         const lost = { errorCode: 'draft_answer_lost', error: 'draft_answer_lost', effectAttempted: true };
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
-            failure: result => result === lost ? lost : null,
+            failure: result => result === lost ? lost : result === postRefusal ? postRefusal : null,
             execute: input => {
                 decisions.push(input);
+                if (scenario === 'post refused for good') {
+                    const execution = { ok: false as const, ...postRefusal!, executedAtMs: 3 };
+                    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ ...request,
+                        status: 'executing', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } }), execution), status: 'failed', updatedAtMs: 3, execution });
+                    store.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(settled),
+                        title: settled.summary, body: JSON.stringify(settled), isDecrypted: true,
+                        headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 3 }, 'alice'));
+                    return postRefusal;
+                }
+                if (postRefusal && decisions.length === 1) {
+                    changed = true;
+                    return postRefusal;
+                }
                 const narrowed = getActionSpec('discussion.post').approvalNarrowing!.narrow(
                     request.actionArgs, (input as { narrowedInput?: unknown }).narrowedInput);
                 const post = DiscussionPostActionInputV1Schema.parse(narrowed);
@@ -4708,10 +4726,28 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
             const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
             invalidateAccountEncryptionModeCache({ serverId });
         }
-        const prefix = 'session-discussion-waiting-approval';
-        const screen = await renderScreen(<AppPaneProvider>
-            <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
-        </AppPaneProvider>);
+        const { settleApprovalRequestReplayInputs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+        const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
+        const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+        const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+        const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const onPage = scenario === 'post refused for good';
+        const inSession = scenario === 'post refused in the Session';
+        const prefix = onPage ? 'approvals' : inSession ? 'approval-prompt' : 'session-discussion-waiting-approval';
+        const approve = onPage ? 'approvals.approve' : `${prefix}-approve`;
+        const draft = onPage ? 'approvals.discussion-draft' : inSession ? 'approval-prompt-discussion-draft' : `${prefix}-draft`;
+        const screen = await renderScreen(<AppPaneProvider>{onPage ? <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />
+            : inSession ? <SessionTranscriptSourceProvider source={createTestSessionTranscriptSource({ sessionId, serverId,
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } })}>
+                <ApprovalPromptCard artifact={{ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(request), sourceServerId: serverId }} approval={request}
+                    sessionId={sessionId} canApprovePermissions chrome="inline" />
+            </SessionTranscriptSourceProvider>
+            : <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />}</AppPaneProvider>);
+        const copiesOpen = () => {
+            const line = screen.findByTestId(`${draft}-copies-open`);
+            return line ? screen.getTextContent(line) : null;
+        };
         try {
             if (scenario === 'missing source preview') {
                 const { t } = await import('@/text');
@@ -4725,11 +4761,12 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
                 return;
             }
             await vi.waitFor(() => {
-                expect(screen.findByTestId(`${prefix}-draft-edition-${copyId}`)).not.toBeNull();
+                expect(screen.findByTestId(`${draft}-edition-${copyId}`)).not.toBeNull();
                 expect(screen.getTextContent()).toContain(title);
                 expect(screen.getTextContent()).toContain(taskResultWords);
-                expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).not.toBe(true);
+                expect(screen.findHostByTestId(approve)?.props.accessibilityState?.disabled).not.toBe(true);
             });
+            expect(copiesOpen()).toBeNull();
             if (scenario === 'reader holds no key') {
                 // The encrypted Account's copy stays closed to Pasqual until he finishes the setup: said before the answer, and no reason to stop it.
                 const { t } = await import('@/text');
@@ -4757,7 +4794,36 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
                 expect(decisions).toEqual([]);
             }
             if (scenario === 'omit on older Home') await screen.pressByTestIdAsync(`${prefix}-draft-edition-${copyId}-omit`);
-            await screen.pressByTestIdAsync(`${prefix}-approve`);
+            await screen.pressByTestIdAsync(approve);
+            const alreadyOpen = t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title });
+            if (postRefusal) {
+                await vi.waitFor(() => expect(copiesOpen()).toBe(alreadyOpen));
+                expect(fixture.messages).toHaveLength(1);
+                // Who joined meanwhile hasn't been shown yet and gets nothing.
+                expect(store.readGrants(copyId).map(row => row.principal)).toEqual([originalGrant.principal]);
+                if (scenario === 'post refused for good') {
+                    await vi.waitFor(() => expect(screen.findByTestId(`${draft}-edition-${copyId}`)).toBeNull());
+                    expect(copiesOpen()).toBe(alreadyOpen);
+                    return;
+                }
+                expect(store.readPlainBody(artifactId)).toBe(JSON.stringify(request));
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain('Helena');
+                    expect(screen.getTextContent()).toContain(taskResultWords);
+                    expect(screen.findHostByTestId(approve)?.props.accessibilityState?.disabled).not.toBe(true);
+                });
+                expect(copiesOpen()).toBe(alreadyOpen);
+                await screen.pressByTestIdAsync(approve);
+                await vi.waitFor(() => {
+                    expect(fixture.messages.filter(message => message.localId === localId)).toHaveLength(1);
+                    expect(copiesOpen()).toBeNull();
+                });
+                expect(decisions).toHaveLength(2);
+                expect(store.readGrants(copyId).map(row => row.principal)).toEqual(expect.arrayContaining([originalGrant.principal, laterGrant.principal]));
+                expect(homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST'
+                    && (request.input as { id?: string } | null)?.id === copyId)).toHaveLength(1);
+                return;
+            }
             if (scenario === 'copy refused' || scenario === 'audience changed') {
                 await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
                 expect(screen.getTextContent()).toContain(taskResultWords);
@@ -4770,7 +4836,11 @@ it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'a
                     expect(screen.getTextContent(failure)).not.toContain('artifact_access_forbidden');
                     expect(screen.findByTestId(`${prefix}-failure-details-toggle`)).toBeNull();
                     expect(store.read(refusedCopyId)).toBeNull();
-                } else expect(store.read(copyId)).toBeNull();
+                    expect(copiesOpen()).toBe(alreadyOpen);
+                } else {
+                    expect(store.read(copyId)).toBeNull();
+                    expect(copiesOpen()).toBeNull();
+                }
                 if (scenario === 'audience changed') {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Helena'));
                     await screen.pressByTestIdAsync(`${prefix}-approve`);

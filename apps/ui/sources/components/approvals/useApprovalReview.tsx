@@ -103,7 +103,6 @@ import {
   presentRecordedApprovalFailure,
   isApprovalDecisionStale,
   isApprovalReplayRouteUnavailable,
-  readApprovalDecisionFailure,
   useApprovalHome,
   useApprovalDecisionHandler,
   type ApprovalDecisionOptions,
@@ -394,7 +393,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const askingWorkflowRun = useApprovalRequesterWorkflowRun(matchedBody, approvalServerId);
   const offlineMachineName = useServerScopedMachineName(approvalServerId, readApprovalOfflineMachineId(builtInExecutionFailure), { loadHistorical: false });
   // A Task's result goes only to the readers shown beside it, so Post waits for them (plan 12).
-  const taskReturn = useDiscussionTaskReturnReview(parsed?.request.status === 'open' ? discussionDraft : null, approvalServerId);
+  const { review: taskReturn, copiesOpen, refused: taskReturnRefused } = useDiscussionTaskReturnReview(
+    parsed?.request.status === 'open' ? discussionDraft : null, approvalServerId, props.artifactId);
   const taskReturnWithheld = taskReturn !== null && taskReturn.prepareApprove === null;
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
@@ -724,7 +724,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         const isVersionConflict = !isStaleDecision && !hasSettledExecution
           && err instanceof Error && err.message.includes('modified by another client');
         const skip = triggerConsent?.decision === 'skip' ? triggerConsent : null;
-        if (readApprovalDecisionFailure(err)?.errorCode === 'discussion_audience_changed') taskReturn?.retry();
+        taskReturnRefused(err);
         if (skip || parsed.kind === 'target' || isVersionConflict || isStaleDecision || hasSettledExecution) {
           try {
             const refreshed = await refreshArtifact(skip ? { fresh: true } : undefined);
@@ -759,7 +759,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [answerNarrowedInput, answerUnsendable, approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, editorApprovalUnavailable, experimentChoice, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
+    [answerNarrowedInput, answerUnsendable, approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, editorApprovalUnavailable, experimentChoice, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnRefused, taskReturnWithheld, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -1117,8 +1117,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           homeUnavailable={homeUnavailable} messageActionReference={parsed.kind === 'target' ? parsed.request.messageActionReference : undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
-        {taskReturn && discussionDraft ? <ItemGroup><SectionContentRow>
-          <DiscussionTaskReturnReview testID="approvals.discussion-draft" draft={discussionDraft} review={taskReturn} />
+        {taskReturn && discussionDraft || copiesOpen ? <ItemGroup><SectionContentRow>
+          <DiscussionTaskReturnReview testID="approvals.discussion-draft" draft={discussionDraft} review={taskReturn} copiesOpen={copiesOpen} />
         </SectionContentRow></ItemGroup> : null}
         {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} disabled={isDeciding} /> : null}
     </>

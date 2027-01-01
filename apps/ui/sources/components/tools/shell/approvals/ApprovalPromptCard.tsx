@@ -36,7 +36,7 @@ import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSes
 import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { alertApprovalFailure, isApprovalReplayRouteUnavailable, readApprovalDecisionFailure, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
+import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
@@ -499,7 +499,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // An agent's private Discussion draft reads as the answer it would post, as in the Discussion thread.
     const discussionDraft = useDiscussionDraftApproval(props.approval, approvalHome.serverId ?? null);
     // A Task's result goes only to the readers shown beside it, here as in the thread and on its page.
-    const taskReturn = useDiscussionTaskReturnReview(props.approval.status === 'open' ? discussionDraft : null, approvalHome.serverId ?? null);
+    const { review: taskReturn, copiesOpen, refused: taskReturnRefused } = useDiscussionTaskReturnReview(
+        props.approval.status === 'open' ? discussionDraft : null, approvalHome.serverId ?? null, props.artifact.id);
     const taskReturnWithheld = taskReturn !== null && taskReturn.prepareApprove === null;
     const draftAnswer = props.approval.status === 'open' && !taskReturn ? discussionDraft?.answer ?? null : null;
     const approveAdmission = review.admission;
@@ -701,17 +702,18 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 },
             });
             if (!ok) {
+                taskReturnRefused(null);
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
             } else await consentSave;
         } catch (error) {
-            if (readApprovalDecisionFailure(error)?.errorCode === 'discussion_audience_changed') taskReturn?.retry();
+            taskReturnRefused(error);
             // A saved decision whose effect failed or went stale settles on this card from its record
             // (owner ruling C3): one message, in place. Only a decision that was never saved alerts.
             if (!settledOnCard) alertApprovalFailure(error);
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, fileEditorPrompt, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnWithheld, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, fileEditorPrompt, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnRefused, taskReturnWithheld, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -896,8 +898,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {draftAnswer !== null ? (
                 <DiscussionDraftAnswer testID="approval-prompt-discussion-draft" answer={draftAnswer} />
             ) : null}
-            {taskReturn && discussionDraft ? (
-                <DiscussionTaskReturnReview testID="approval-prompt-discussion-draft" draft={discussionDraft} review={taskReturn} />
+            {taskReturn && discussionDraft || copiesOpen ? (
+                <DiscussionTaskReturnReview testID="approval-prompt-discussion-draft" draft={discussionDraft} review={taskReturn} copiesOpen={copiesOpen} />
             ) : null}
             {experimentChoice.proposal && !settledFailure ? <ExperimentProposal subject={experimentChoice.proposal.subject} draft={experimentChoice.proposal.draft} /> : null}
             {confidentialOutcome ? (

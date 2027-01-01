@@ -61,8 +61,7 @@ export function presentApprovalFailure(
         const title = error.title || t('artifacts.untitled');
         const ownerOnly = error.failure.errorCode === 'artifact_access_forbidden';
         return { reason: [ownerOnly ? null : documentShareRefusal(error.failure.errorCode, error.reader),
-            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title }),
-            error.opened ? t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title }) : null].filter(Boolean).join(' '), code: null };
+            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title })].filter(Boolean).join(' '), code: null };
     }
     if (isApprovalDecisionStale(error)) {
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.

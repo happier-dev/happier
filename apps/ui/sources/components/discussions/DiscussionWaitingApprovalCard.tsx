@@ -110,15 +110,14 @@ function Card(props: Readonly<{
   const { artifact, request } = props;
   const sessionId = request.v === 2 ? request.executionOriginV1.sessionId ?? request.createdBy.sessionId ?? '' : '';
   const draftApproval = useDiscussionDraftApproval(request, props.serverId);
-  const taskReturn = useDiscussionTaskReturnReview(draftApproval, props.serverId);
+  const { review: taskReturn, copiesOpen, refused } = useDiscussionTaskReturnReview(draftApproval, props.serverId, artifact.id);
   const inline = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId,
     undefined, taskReturn?.prepareApprove);
   // This card shows everything a Task's result is reviewed for, so it is decided here and not on its page.
   const decision = React.useMemo(() => taskReturn && inline.review?.admission?.status === 'available'
     ? { ...inline, decidesHere: true } : inline, [inline, taskReturn]);
-  const reviewAgain = taskReturn?.retry;
   const readersChanged = readApprovalDecisionFailure(inline.failure?.cause)?.errorCode === 'discussion_audience_changed';
-  React.useEffect(() => { if (readersChanged) reviewAgain?.(); }, [inline.failure, readersChanged, reviewAgain]);
+  React.useEffect(() => { if (inline.failure) refused(inline.failure.cause); }, [inline.failure, refused]);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
   const draft = draftApproval !== null;
@@ -150,7 +149,7 @@ function Card(props: Readonly<{
       reason: t('session.collaboration.discussion.draftReview.stillHere'), again: t('session.collaboration.discussion.draftReview.again') } : undefined}
   />;
   if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
-    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset} readersChanged={readersChanged}
+    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} copiesOpen={copiesOpen} serverId={props.serverId} outset={props.textInset} readersChanged={readersChanged}
     agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
     footer={bar} />;
   return (

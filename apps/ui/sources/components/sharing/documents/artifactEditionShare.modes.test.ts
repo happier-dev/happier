@@ -469,8 +469,9 @@ it.each([
             participants: [],
         };
         const share = createTaskReturnEditionApproval(scope);
+        const onOpened = vi.fn();
         const approve = (roster: Pick<typeof shown, 'grants'> = shown, closedTo?: ReadonlySet<string>, id = copyId) => share({
-            shown: { ...shown, ...roster }, reviewedAudience: 'shown', omitted: new Set(), closedTo,
+            shown: { ...shown, ...roster }, reviewedAudience: 'shown', omitted: new Set(), closedTo, onOpened,
             editions: [{ artifactId: sourceId, bodyVersion: 2, copyId: id, title, mime: header.mime }],
             readCurrent: async () => ({ kind: 'succeeded', value: { ...shown, ...roster, audiencePreview: {
                 reviewedAudience: 'next', matchesReviewedAudience: true, homeReadable: false,
@@ -484,10 +485,12 @@ it.each([
         readerKey = 'unreachable';
         await expect(approve()).rejects.toThrow();
         expect(boundary.read(copyId)).toBeNull();
+        expect(onOpened).not.toHaveBeenCalled();
         // The Home gives the copy to Bob and refuses the next person: the card can say that somebody has it already.
         readerKey = 'held';
         await expect(approve({ grants: [...shown.grants, { ...shown.grants[0]!, principal: { kind: 'account', accountId: stranger } as never, display: { name: 'Helena' } as never }] }))
-            .rejects.toMatchObject({ opened: true, reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_subject_ineligible' } });
+            .rejects.toMatchObject({ reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_subject_ineligible' } });
+        expect(onOpened.mock.calls).toEqual([[true, expect.objectContaining({ copyId, title })]]);
         expect(boundary.readGrants(copyId).map(grant => grant.principal)).toEqual([recipients[0]]);
         expect(await approve()).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
         // Named in the review, Bob without a key doesn't stop the answer.
@@ -499,7 +502,9 @@ it.each([
             new Set([sharePrincipalKey(recipients[0]), sharePrincipalKey(apart)]), later);
         // But a Home that fails to give somebody access stops it by name: that person would be left out without anybody knowing.
         accessFails = true;
-        await expect(approveApart()).rejects.toMatchObject({ opened: false, reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_access_failed' } });
+        onOpened.mockClear();
+        await expect(approveApart()).rejects.toMatchObject({ reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_access_failed' } });
+        expect(onOpened).not.toHaveBeenCalled();
         accessFails = false;
         expect(await approveApart()).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
         expect(boundary.readGrants(later).map(grant => grant.principal)).toEqual([recipients[0]]);

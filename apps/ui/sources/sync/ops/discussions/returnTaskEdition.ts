@@ -110,7 +110,7 @@ type EditionCopies = Readonly<{
     /** Makes what the copies are taken of, once the reviewed people are known to be the same. */
     prepare?: () => Promise<void>;
     /** Somebody can open a copy now, or perhaps can, whatever comes after. */
-    onOpened?: (opened: Exclude<EditionOpened, false>) => void;
+    onOpened?: (opened: Exclude<EditionOpened, false>, edition: TaskReturnEdition) => void;
 }>;
 
 const isIneligibleReader = (errorCode: string) => errorCode === 'artifact_subject_ineligible' || errorCode === 'artifact_subject_not_found';
@@ -124,7 +124,8 @@ function createEditionCopies(scope: ServerAccountScope) {
         const able = input.recipients.filter(reader => !isClosedTo(reader));
         if (input.editions.some(edition => !input.omitted.has(edition.copyId))) await requireReaderKeys(scope, able, nameOf);
         await input.prepare?.();
-        for (const { artifactId, bodyVersion, copyId, title, kind, mime } of input.editions) {
+        for (const edition of input.editions) {
+            const { artifactId, bodyVersion, copyId, title, kind, mime } = edition;
             if (input.omitted.has(copyId)) continue;
             const share = shares.get(copyId) ?? createArtifactEditionShare({
                 artifactId, bodyVersion, copyId, scope, shown: { title, rawHeader: { kind, mime } },
@@ -132,10 +133,10 @@ function createEditionCopies(scope: ServerAccountScope) {
             shares.set(copyId, share);
             const result = await share.share({ recipients: able, signedInLink: false });
             const opened = able.length > 0 && (result.kind === 'shared' || result.opened);
-            if (opened) input.onOpened?.(opened);
+            if (opened) input.onOpened?.(opened, edition);
             const stopUnlessGiven = (given: typeof result) => {
                 if (given.kind === 'refused') {
-                    throw new TaskReturnEditionShareError(title, given.failure, opened === true, given.stoppedAt
+                    throw new TaskReturnEditionShareError(title, given.failure, given.stoppedAt
                         ? { name: nameOf(given.stoppedAt), person: given.stoppedAt.kind === 'account' } : null);
                 }
                 if (given.kind === 'unknown') throw given.failure;
