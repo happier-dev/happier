@@ -715,6 +715,9 @@ serve() { # checkout-id folder size places needs command...
   fi
   # For commands that ask Git for the list of files.
   (cd "$run" && git init -q && sed $'s/ /\t/2' "$list/files" | git update-index --index-info) >/dev/null 2>&1
+  # The declarations that type checks read, by the sources of the packages (prepareReferencedTypecheckDeclarations.mjs).
+  printf %s "$base/cache/declarations-$(grep -E '^[^ ]+ [^ ]+ (packages/|scripts/workspaces/|pnpm-[^/]*$|package\.json$|tsconfig[^/]*$)' \
+    "$list/files" | grep -vE ' packages/tests/|\.(test|spec)\.' | LC_ALL=C sort | cksum | tr ' ' -).tar.gz" >"$run/.git/declarations"
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
   packages=$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
