@@ -112,7 +112,7 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, resolveWorkflowAskSessionPermission,
   sessionStepAsksFirst, settleSessionStepAsk, workflowTriggerRequiresAsk } from './sessionStepAsk';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
-import { needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowLocatorRepairSessionStep, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
+import { canRetainTextlessWorkflowReviewEvidence, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult, readWorkflowLocatorRepairSessionStep, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -1188,14 +1188,25 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       const firstText = observed.kind === 'failed' ? observed.firstAssistantText : undefined;
       const rawText = observed.kind === 'completed' ? observed.result
         : observed.kind === 'failed' ? observed.partialText : undefined;
-      if (rawText !== undefined && needsWorkflowSessionResultMaterialization(params.step.id, params.input)) {
+      const textlessFailure = observed.kind === 'failed' && rawText === undefined;
+      if (textlessFailure
+        ? deps.materializeReview && canRetainTextlessWorkflowReviewEvidence(params.input)
+        : rawText !== undefined && needsWorkflowSessionResultMaterialization(params.step.id, params.input)) {
         const interruption = observed.kind === 'failed'
           ? { code: observed.code, ...(observed.runtimeIssueV1 ? { runtimeIssueV1: observed.runtimeIssueV1 } : {}) }
           : undefined;
         const materialized = deps.materializeReview
-          ? await deps.materializeReview({ params, sessionId, localInputId, rawText, ...(interruption ? { interruption } : {}) })
+          ? await deps.materializeReview({ params, sessionId, localInputId, rawText: rawText ?? '',
+            ...(firstText !== undefined ? { firstAssistantText: firstText } : {}), ...(interruption ? { interruption } : {}) })
+            .catch((error: unknown) => {
+              params.signal?.throwIfAborted();
+              if (!textlessFailure) throw error;
+              logger.warn('[workflow] Review evidence unavailable', { sessionId, error });
+              return observed;
+            })
           : { kind: 'failed' as const, code: 'review_comment_persistence_unavailable' };
-        return projectWorkflowSessionReviewResult(params, { ...materialized, ...(observed.usage ? { usage: observed.usage } : {}),
+        const result = textlessFailure && materialized.kind === 'failed' ? observed : materialized;
+        return projectWorkflowSessionReviewResult(params, { ...result, ...(observed.usage ? { usage: observed.usage } : {}),
           ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) }, firstText ?? rawText);
       }
       switch (observed.kind) {

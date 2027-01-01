@@ -37,7 +37,7 @@ import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { materializeAuthorizedWorkflowSessionReview, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult,
+import { canRetainTextlessWorkflowReviewEvidence, materializeAuthorizedWorkflowSessionReview, needsWorkflowSessionResultMaterialization, projectWorkflowSessionReviewResult,
   readWorkflowSessionReviewFailure, readWorkflowSessionReviewStep } from './reviewSessionStep';
 import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
   WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
@@ -447,45 +447,50 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const input = { values: isWorkflowJsonObject(authored) && Array.isArray(authored.input) ? authored.input : [] };
     const isSessionReview = published === undefined && execution?.kind === 'session' && needsWorkflowSessionResultMaterialization(step.id, input);
     if (observation.kind === 'failed' && !isSessionReview) return observation;
-    if (isSessionReview && observation.kind === 'failed' && observation.partialText === undefined) {
-      const receipt = projectWorkflowSessionReviewResult({ input, signal: params.signal }, observation, observation.firstAssistantText);
-      if (receipt.kind !== 'completed') return observation;
-      value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
-    } else if (isSessionReview) {
-      const accepted = await readAcceptedSnapshot();
-      const workspace = invocation.progress.workspace?.descriptor;
-      if (!params.sessionReview || !accepted || !workspace) {
-        return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
-      }
-      const { id: runId, origin } = params.run;
-      const invocationRecordId = invocation.index.id;
-      const context = buildWorkflowActionContext({ ...accepted, runId, sourceKey: resolved.sourceKey,
-        workspace, invocationRecordId,
-        ...(origin.kind === 'automation' && origin.cause ? { automationCause: origin.cause } : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-      }, params.requesterWorkAttributionV1);
-      params.signal?.throwIfAborted();
-      // The reply stays in its Session: while the Review can't be reached, the step stays open for the next recovery.
-      const reviewDocument = resolved.sourceKey === '$root' ? readAdmittedReviewWorkflowDocumentV1(accepted) : undefined;
+    if (isSessionReview) {
+      const firstText = observation.kind === 'failed' ? observation.firstAssistantText : undefined;
+      const textlessFailure = observation.kind === 'failed' && observation.partialText === undefined ? observation : undefined;
       const rawText = observation.kind === 'failed' ? observation.partialText ?? ''
         : typeof observation.result === 'string' ? observation.result : '';
-      const materialized = await materializeAuthorizedWorkflowSessionReview({
-        params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
-          ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
-        sessionId: execution.sessionId, localInputId: observation.observedSessionInputLocalId ?? execution.localInputId,
-        rawText,
-        ...(observation.kind === 'failed' ? { interruption: { code: observation.code,
-          ...(observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}) } } : {}),
-      }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices, reviewDocument }).catch((error: unknown) => {
-        params.signal?.throwIfAborted();
-        logger.warn('[workflowRecovery] Review unavailable; the reviewer step remains open', { runId, error });
-        return null;
-      });
-      if (!materialized || (materialized.kind === 'failed' && materialized.code === 'review_comment_persistence_unavailable')) {
+      let materialized: Awaited<ReturnType<typeof materializeAuthorizedWorkflowSessionReview>> | null = null;
+      if (!textlessFailure || canRetainTextlessWorkflowReviewEvidence(input)) {
+        const accepted = await readAcceptedSnapshot();
+        const workspace = invocation.progress.workspace?.descriptor;
+        if (params.sessionReview && accepted && workspace) {
+          const { id: runId, origin } = params.run;
+          const invocationRecordId = invocation.index.id;
+          const context = buildWorkflowActionContext({ ...accepted, runId, sourceKey: resolved.sourceKey,
+            workspace, invocationRecordId,
+            ...(origin.kind === 'automation' && origin.cause ? { automationCause: origin.cause } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+          }, params.requesterWorkAttributionV1);
+          params.signal?.throwIfAborted();
+          // The reply stays in its Session: while the Review can't be reached, the step stays open for the next recovery.
+          const reviewDocument = resolved.sourceKey === '$root' ? readAdmittedReviewWorkflowDocumentV1(accepted) : undefined;
+          materialized = await materializeAuthorizedWorkflowSessionReview({
+            params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
+              ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
+            sessionId: execution.sessionId, localInputId: observation.observedSessionInputLocalId ?? execution.localInputId,
+            rawText,
+            ...(firstText !== undefined ? { firstAssistantText: firstText } : {}),
+            ...(observation.kind === 'failed' ? { interruption: { code: observation.code,
+              ...(observation.failureCause ? { failureCause: observation.failureCause } : {}),
+              ...(observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}) } } : {}),
+          }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices, reviewDocument }).catch((error: unknown) => {
+            params.signal?.throwIfAborted();
+            logger.warn('[workflowRecovery] Review evidence unavailable', { runId, error });
+            return null;
+          });
+        } else if (!textlessFailure) {
+          return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+        }
+      }
+      if (textlessFailure && (!materialized || materialized.kind === 'failed')) materialized = textlessFailure;
+      if (!materialized || (materialized.kind === 'failed' && materialized.code === 'review_comment_persistence_unavailable' && !textlessFailure)) {
         return { kind: 'unresolved', code: 'review_comment_persistence_unavailable' };
       }
-      const receipt = projectWorkflowSessionReviewResult({ input, ...(params.signal ? { signal: params.signal } : {}) }, materialized,
-        observation.kind === 'failed' ? observation.firstAssistantText ?? rawText : rawText);
+      const receipt = projectWorkflowSessionReviewResult({ input, ...(params.signal ? { signal: params.signal } : {}) },
+        materialized, firstText ?? rawText);
       if (receipt.kind !== 'completed') return receipt;
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     }

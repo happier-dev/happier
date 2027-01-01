@@ -1,4 +1,10 @@
-import { isWorkflowSessionTurnForInput } from '@happier-dev/session-core/transcript';
+import { isSessionSidechainTranscriptRow, isWorkflowSessionTurnForInput } from '@happier-dev/session-core/transcript';
+import { isTranscriptAssistantReply, projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+import { AppFeatureDiscoveryV1Schema, type AppFeatureDiscoveryV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { readReviewTryItChosenFeaturesV1, type ReviewTryItAddedExpectationV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
@@ -27,8 +33,8 @@ import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import type { WorkflowCoordinatorInvocation, WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
-import { resolveWorkflowAuthorizedSession } from './authorizedSession';
-import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
+import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession } from './authorizedSession';
+import { readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { readAddedTryItExpectations } from './addedTryItExpectations';
 import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
 
@@ -44,7 +50,8 @@ export type WorkflowSessionReviewInput = Readonly<{
   sessionId: string;
   localInputId: string;
   rawText: string;
-  interruption?: Pick<Extract<WorkflowSessionInputObservation, { kind: 'failed' }>, 'code' | 'runtimeIssueV1'>;
+  firstAssistantText?: string;
+  interruption?: Pick<Extract<WorkflowStepExecutionResult, { kind: 'failed' }>, 'code' | 'runtimeIssueV1' | 'failureCause'>;
 }>;
 
 type RetainedWorkflowSessionReviewInput = Omit<WorkflowSessionReviewInput, 'params'> & Readonly<{
@@ -76,6 +83,10 @@ export function needsWorkflowSessionResultMaterialization(stepId: string, input:
   return Boolean(readWorkflowLocatorRepairSessionStep(stepId, input) || readWorkflowSessionReviewStep(input));
 }
 
+export function canRetainTextlessWorkflowReviewEvidence(input: ReviewStepInput): boolean {
+  return readWorkflowSessionReviewStep(input)?.tryIt?.exploreApp === true;
+}
+
 /** The habit writes this as a standalone first answer, then includes it before the final report. */
 function readChosenFeatures(step: NonNullable<ReturnType<typeof readWorkflowSessionReviewStep>>, rawText: string | undefined) {
   if (step.tryItRetry) return undefined;
@@ -88,16 +99,17 @@ export function projectWorkflowSessionReviewResult(
   params: Readonly<{ input: ReviewStepInput; signal?: AbortSignal }>,
   result: WorkflowStepExecutionResult,
   rawText?: string,
+  retainedTryIt?: ReviewTryItReportV1,
 ): WorkflowStepExecutionResult {
   if (result.kind !== 'failed' && result.kind !== 'cancelled') return result;
   if (result.kind === 'cancelled' && params.signal?.aborted) return result;
   const step = readWorkflowSessionReviewStep(params.input);
   if (!step) return result;
   const chosenFeatures = readChosenFeatures(step, rawText);
-  const tryIt = step.tryIt && (step.tryItRetry || chosenFeatures?.length) && joinReviewTryItReport({
+  const tryIt = retainedTryIt ?? (step.tryIt && (step.tryItRetry || chosenFeatures?.length) && joinReviewTryItReport({
     round: step.prepared.reviewRound, reviewerId: step.reviewerId, tryIt: { ...step.tryIt, chosenFeatures },
     retry: step.tryItRetry, answer: null, views: new Map(),
-  }).tryIt;
+  }).tryIt);
   return { kind: 'completed', resultEncoding: 'typed',
     ...(result.usage ? { usage: result.usage } : {}),
     ...(result.replyOutcome ? { replyOutcome: result.replyOutcome } : {}),
@@ -135,6 +147,46 @@ export function isRetainedWorkflowSessionReviewFailure(row: WorkflowCoordinatorI
   if (row.lifecycle !== 'failed' || row.execution?.kind !== 'session' || !row.input || row.result === undefined) return false;
   const failure = readWorkflowSessionReviewFailure({ values: row.input.input }, row.result);
   return failure !== null && failure.code === row.reason;
+}
+
+function readTurnWindow(turn: SessionTurnV1) {
+  const anchors = turn.transcriptAnchors;
+  const start = anchors?.startSeqInclusive ?? anchors?.startUserMessageSeq;
+  const end = anchors?.endSeqInclusive;
+  return start !== undefined && end != null && end >= start ? { start, end } : null;
+}
+
+/** Read the main transcript inside the host-owned windows of this reviewer input. */
+async function* readReviewTurnTranscript(input: Readonly<{
+  token: string;
+  session: WorkflowAuthorizedSession['target'];
+  turns: readonly SessionTurnV1[];
+  signal?: AbortSignal;
+}>) {
+  const { token, session, turns, signal } = input;
+  const windows = turns.flatMap(turn => {
+    const window = readTurnWindow(turn);
+    return window ? [{ ...window, turnId: turn.turnId }] : [];
+  }).sort((left, right) => left.start - right.start);
+  for (const { start, end, turnId } of windows) {
+    let afterSeq = Math.max(start - 1, 0);
+    while (afterSeq < end) {
+      const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId: session.sessionId,
+        scope: 'main', roles: ['agent', 'event'], afterSeq, limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE, signal });
+      signal?.throwIfAborted();
+      for (const row of page.messages) {
+        if (row.seq < start || row.seq > end || isSessionSidechainTranscriptRow(null, row.sidechainId)) continue;
+        const body = openSessionStoredContent({ ...session, content: row.content });
+        if (isSessionSidechainTranscriptRow(body, row.sidechainId)) continue;
+        const runtimeTurnId = readRecord(readRecord(body).meta).runtimeTurnId;
+        if (typeof runtimeTurnId === 'string' && runtimeTurnId !== turnId) continue;
+        yield { seq: row.seq, body };
+      }
+      const next = page.nextAfterSeq;
+      if (!page.hasMore || next === null || next <= afterSeq) break;
+      afterSeq = next;
+    }
+  }
 }
 
 /** Open the Review services and Session metadata for the retained reviewer input. */
@@ -186,20 +238,31 @@ export async function materializeAuthorizedWorkflowSessionReview(
   if (!owner) return { kind: 'failed', code: 'review_comment_session_unavailable' };
   const agentId = resolveAgentIdFromSessionMetadata(owner.metadata);
   if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
+  const invocation = input.params.invocation;
+  const originalLocalInputId = invocation.execution?.kind === 'session' ? invocation.execution.localInputId : input.localInputId;
+  let turns: Promise<readonly SessionTurnV1[]> | undefined;
+  const readTurns = () => turns ??= fetchSessionTurnsProjection({
+    token: deps.credentials.token, sessionId: input.sessionId, signal: context.signal,
+  }).then(projection => projection?.turns.filter(turn => isWorkflowSessionTurnForInput(turn, originalLocalInputId)
+    && turn.status !== 'in_progress' && turn.status !== 'waiting') ?? []).catch(() => {
+    context.signal?.throwIfAborted();
+    return [];
+  });
   return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments, reviewDocument: deps.reviewDocument,
+    readEarlierTranscript: async function* () {
+      yield* readReviewTurnTranscript({ token: deps.credentials.token, session: owner.target, turns: await readTurns(),
+        signal: context.signal });
+    },
     readTryItView: deps.readTryItView,
     readAddedExpectations: round => readAddedTryItExpectations({ credentials: deps.credentials, sessionId: input.sessionId,
       ctx: owner.target.ctx, round, ...(context.signal ? { signal: context.signal } : {}) }),
     readTryItTurn: async () => {
-      const projection = await fetchSessionTurnsProjection({
-        token: deps.credentials.token, sessionId: input.sessionId, signal: context.signal,
-      }).catch(() => null);
-      context.signal?.throwIfAborted();
-      const anchors = projection?.turns.find(turn => isWorkflowSessionTurnForInput(turn, input.localInputId))?.transcriptAnchors;
-      if (anchors?.startSeqInclusive === undefined || anchors.endSeqInclusive == null) return undefined;
+      const windows = (await readTurns()).flatMap(turn => readTurnWindow(turn) ?? []);
+      if (!windows.length) return undefined;
       return { sessionId: input.sessionId,
         invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
-        startSeqInclusive: anchors.startSeqInclusive, endSeqInclusive: anchors.endSeqInclusive };
+        startSeqInclusive: Math.min(...windows.map(window => window.start)),
+        endSeqInclusive: Math.max(...windows.map(window => window.end)) };
     },
     workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
     executeCapturedFile: async request => {
@@ -222,6 +285,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   reviewRecords?: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle' | 'linkExecutionRun'>;
   readTryItView?: ReadReviewTryItViewFacts;
   readTryItTurn?: () => Promise<ReviewTryItReportV1['sourceTurn']>;
+  readEarlierTranscript?: () => AsyncIterable<Readonly<{ seq: number; body: unknown }>>;
   /** What a person added while the tester worked; null when that can't be read. */
   readAddedExpectations?: (round: z.infer<typeof ReviewPreparedRoundV1Schema>['reviewRound']) => Promise<readonly ReviewTryItAddedExpectationV1[] | null>;
   executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
@@ -249,24 +313,73 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   const { interruption } = input;
   const rawText = interruption
     ? completeInterruptedReviewOutput(input.rawText, AGENT_TURN_OUTPUT_LIMIT_PREVIEW) : input.rawText;
-  const answer = parseTrailingJsonObject(rawText);
-  const content = normalizeParsedReviewContent({ value: answer, intentInput, generatedAtMs: Date.now() });
-  if (interruption && (!content?.findings.length || content.reviewOutcome === 'failed')) {
-    return { kind: 'failed', ...interruption };
+  const readAnswer = (text: string) => {
+    const value = parseTrailingJsonObject(text);
+    const content = normalizeParsedReviewContent({ value, intentInput, generatedAtMs: Date.now() });
+    return content ? { answer: readReviewOutputRecord(value), content } : null;
+  };
+  const finalReport = readAnswer(rawText);
+  const failedInterruption = interruption && (!finalReport?.content.findings.length || finalReport.content.reviewOutcome === 'failed')
+    ? interruption : undefined;
+  let report = finalReport;
+  const postedFeatures = new Map<string, { seq: number; discovery: AppFeatureDiscoveryV1 }>();
+  if ((!finalReport || (failedInterruption && step.tryIt?.exploreApp)) && input.readEarlierTranscript) {
+    try {
+      let lastReportSeq = -1;
+      for await (const { seq, body } of input.readEarlierTranscript()) {
+        const decoded = projectTranscriptBodySemanticContent(body);
+        if (!finalReport && isTranscriptAssistantReply(decoded) && seq > lastReportSeq) {
+          const earlier = readAnswer(decoded.text);
+          if (earlier) {
+            report = earlier;
+            lastReportSeq = seq;
+          }
+        }
+        if (!step.tryIt?.exploreApp) continue;
+        const row = readRecord(body);
+        const event = readRecord(row.content);
+        const data = readRecord(event.data);
+        if (row.role !== 'agent' || event.type !== 'event' || data.type !== 'worker-report') continue;
+        const parsed = AppFeatureDiscoveryV1Schema.safeParse(data.appFeature);
+        if (!parsed.success) continue;
+        const name = parsed.data.page.name;
+        if ((postedFeatures.get(name)?.seq ?? -1) < seq) postedFeatures.set(name, { seq, discovery: parsed.data });
+      }
+    } catch {
+      input.context.signal?.throwIfAborted();
+      // An incomplete read cannot establish the latest report or the latest post for each feature.
+      report = finalReport;
+      postedFeatures.clear();
+    }
   }
-  if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
   const added = step.tryIt ? await input.readAddedExpectations?.(reviewRound) : undefined;
+  const featureText = failedInterruption ? input.firstAssistantText ?? input.rawText : input.rawText;
   const tryIt = step.tryIt && joinReviewTryItReport({
     added,
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
-    tryIt: { ...step.tryIt, chosenFeatures: readChosenFeatures(step, input.rawText) },
-    answer: readReviewOutputRecord(answer), retry: step.tryItRetry,
+    tryIt: { ...step.tryIt, chosenFeatures: readChosenFeatures(step, featureText) },
+    answer: report?.answer ?? null, retry: step.tryItRetry,
+    postedFeatures: !report || failedInterruption ? [...postedFeatures.values()].map(({ discovery }) => discovery) : undefined,
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
       invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),
   });
-  const sourceTurn = tryIt?.tryIt.steps.some(step => step.actions.some(action => action.withheldOperand?.protection === 'unobserved'))
+  const sourceTurn = tryIt && (tryIt.usedFeaturePosts
+    || tryIt.tryIt.steps.some(step => step.actions.some(action => action.withheldOperand?.protection === 'unobserved')))
     ? await input.readTryItTurn?.() : undefined;
+  const tryItReport = tryIt && { ...tryIt.tryIt, ...(sourceTurn ? { sourceTurn } : {}) };
+  if (failedInterruption) return projectWorkflowSessionReviewResult({ ...input.params, signal: input.context.signal },
+    { kind: 'failed', ...failedInterruption }, featureText, tryItReport);
+  if (!report) {
+    if (tryIt?.usedFeaturePosts) return { kind: 'completed', resultEncoding: 'typed', result: projectNativeJsonValueForTransport({
+      reviewRound, reviewedFingerprint: null, commentIds: [],
+      perEngineOutcome: [{ key: step.reviewerId, outcome: 'completed', reviewOutcome: 'partial',
+        tryIt: tryItReport, finishedAt: Date.now() }],
+    } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
+    return projectWorkflowSessionReviewResult({ ...input.params, signal: input.context.signal },
+      { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') }, input.rawText, tryItReport);
+  }
+  const { content } = report;
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },
     ...(input.reviewRecords ? { reviewRecords: input.reviewRecords } : {}),
     execute: Object.assign((...[actionId, value, options]: Parameters<ReviewCommentActionExecutor>) => input.comments({ actionId, input: value,
@@ -317,7 +430,7 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
     reviewRound, reviewedFingerprint: null, commentIds: [...materialized.commentIds],
     perEngineOutcome: [{ key: step.reviewerId, outcome: reviewOutcome === 'failed' ? 'failed' : 'completed',
       reviewOutcome, quality: content.quality, materialization,
-      ...(tryIt ? { tryIt: { ...tryIt.tryIt, ...(sourceTurn ? { sourceTurn } : {}) } } : {}),
+      ...(tryItReport ? { tryIt: tryItReport } : {}),
       ...outputLimit, ...(questionSummary ? { questionSummary } : {}), finishedAt: Date.now() }],
   } satisfies z.infer<typeof ReviewStartTerminalValueV1Schema>) };
 }

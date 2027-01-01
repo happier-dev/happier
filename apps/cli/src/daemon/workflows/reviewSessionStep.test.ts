@@ -1,4 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import axios from 'axios';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 import { rm } from 'node:fs/promises';
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { projectCapturedComparison } from '@/scm/comparisons/projectCapturedComparison';
@@ -16,7 +20,7 @@ import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/session
 
 import { createProductionWorkflowSessionStepExecutor, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
 import { createAdmittedFreshWorkflowSessionConversation } from './workflowSessionStartup.testkit';
-import { materializeWorkflowSessionReview } from './reviewSessionStep';
+import { materializeAuthorizedWorkflowSessionReview, materializeWorkflowSessionReview, projectWorkflowSessionReviewResult } from './reviewSessionStep';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
@@ -262,4 +266,159 @@ it('retains the startup Action cause when an admitted reviewer Agent is no longe
       failureCause: { phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable',
         httpStatus: null } },
   ]);
+});
+
+const outputLimitIssue = { v: 1, scope: 'primary_session', status: 'failed',
+  code: 'agent_turn_output_limit', source: 'agent_session_error', occurredAt: 7,
+} as const;
+
+const unreadAnswerB = 'All four Ledger pages captured and posted — Invoices (snap1), Customers, Payments, and Reports — each with heading-visible 16:10 crops from laptop captures, sample data left intact, browser kept open.';
+const unreadAnswerC = 'All distinct features have now been posted via `session.update.post` — 7 features: view-invoices, filter-invoices, view-payments, view-customers, view-reports, add-invoice and navigation — each with 16:10 crops and request IDs. The earlier `publish_draft` blocker was resolved by using the correct schema (summary + appFeature). The JSON report from the previous turn remains the delivered review outcome; browser recording was stopped at 93s and the view remains open.';
+
+it.each([
+  { name: 'C keeps the last readable answer in the step', rawText: unreadAnswerC, explore: true, posts: true, earlier: true },
+  { name: 'B settles from the feature posts and keeps their film', rawText: unreadAnswerB, explore: true, posts: true, earlier: false },
+  { name: 'B still settles from the retained posts when the Browser runtime is gone', rawText: unreadAnswerB, explore: true, posts: true, earlier: false, browserGone: true },
+  { name: 'an ambiguous Browser request leaves the posted feature self-reported', rawText: unreadAnswerB, explore: true, posts: true, earlier: false, ambiguousRequest: true },
+  { name: 'exploration without posts keeps the failure and film', rawText: unreadAnswerB, explore: true, posts: false, earlier: false },
+  { name: 'ordinary Try it keeps the failure and film despite a post', rawText: unreadAnswerB, explore: false, posts: true, earlier: false },
+  { name: 'interrupted exploration keeps its posted feature and film', rawText: '{"reviewOutcome":"complete","findings":[', explore: true, posts: true,
+    earlier: false, issue: outputLimitIssue },
+  { name: 'textless failed exploration joins its posted feature and film through live settlement', rawText: '', explore: true, posts: true,
+    earlier: false, issue: { ...outputLimitIssue, code: 'agent_crashed' }, textless: true },
+])('$name', async ({ rawText, explore, posts, earlier, browserGone, ambiguousRequest, issue, textless }) => {
+  const sessionId = 'ledger-tester';
+  const reviewerId = 'ledger-reviewer';
+  const invocationRecordId = 'ledger-invocation';
+  const turn = { runId: workflowRunId, invocationRecordId };
+  const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...turn });
+  const params = {
+    runId: workflowRunId, invocationRecordId, step: { id: 'review' },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: 'review', scope: [] }, attempt: '1', logicalInvocationRecordId: invocationRecordId },
+    workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' },
+    input: { values: [{ reviewRound }, { kind: 'review_session.v1', reviewerId, tryIt: {
+      app: { url: 'https://ledger.example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }],
+      ...(explore ? { exploreApp: true } : {}),
+    } }] as const },
+  } satisfies Parameters<typeof materializeAuthorizedWorkflowSessionReview>[0]['params'];
+  const report = (name: string) => JSON.stringify({ reviewOutcome: 'complete', summary: name, overviewMarkdown: name,
+    findings: [], tryIt: { notCovered: [], scenarios: [{ scenarioId: name, title: name, steps: [{
+      stepId: 'see-page', targetId: 'desktop', title: name, verdict: 'passed', requestIds: ['customers-request'],
+    }] }] } });
+  const row = (seq: number, content: Record<string, unknown>, runtimeTurnId = 'ledger-turn') => ({
+    id: 'message-' + seq, seq, createdAt: seq,
+    content: { t: 'plain', v: { role: 'agent', content, meta: { runtimeTurnId } } },
+  });
+  const answer = (seq: number, text: string, turnId?: string) =>
+    row(seq, { type: 'acp', agentId: 'claude', data: { type: 'text', text } }, turnId);
+  const post = (seq: number, name: string) => row(seq, { type: 'event', id: 'post-' + seq,
+    data: { type: 'worker-report', appFeature: {
+      page: { name, title: 'Customers', way: ['Open Customers'], tests: [] },
+      evidence: { targetId: 'desktop', requestId: 'customers-request' },
+      picture: { kind: 'request', requestId: 'customers-request', crop: { x: 0, y: 0, width: 0.8, height: 0.5 } },
+    } } });
+  const rows = [post(1, 'outside-step'),
+    ...(earlier ? [answer(3, report('old-report'), 'earlier-turn'), answer(5, report('last-readable'), 'earlier-turn')] : []),
+    ...(posts ? [post(4, 'view-customers')] : []),
+    answer(6, report('foreign-turn'), 'side-turn'), ...(textless ? [] : [answer(7, rawText)]),
+    answer(8, report('later-input'), 'later-turn'), post(9, 'after-step')].sort((a, b) => a.seq - b.seq);
+  const nativeTurn = { turnId: 'ledger-turn', status: issue ? 'failed' : 'completed', startedAt: 2, updatedAt: 7, terminalAt: 7,
+    workflowInvocation: turn, transcriptAnchors: {
+      startUserMessageSeq: earlier ? 6 : 2, userMessageSeqs: [earlier ? 6 : 2], startSeqInclusive: earlier ? 6 : 2, endSeqInclusive: 7, finalAssistantMessageSeq: textless ? null : 7,
+    } };
+  const previousTurn = { ...nativeTurn, turnId: 'earlier-turn', startedAt: 2, updatedAt: 5, terminalAt: 5,
+    transcriptAnchors: { startUserMessageSeq: 2, userMessageSeqs: [2], startSeqInclusive: 2, endSeqInclusive: 5, finalAssistantMessageSeq: 5 },
+  };
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (request: string) => {
+    const { pathname, searchParams } = new URL(request);
+    if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (pathname === '/v2/sessions/' + sessionId) return { status: 200, data: { session: createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', machineId: 'machine', metadata: JSON.stringify({
+        machineId: 'machine', path: '/repo', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+      }),
+    }) } };
+    if (pathname === '/v1/sessions/' + sessionId + '/turns') return { status: 200, data: { v: 1, sessionId, updatedAt: 7, turns: earlier ? [nativeTurn, previousTurn] : [nativeTurn] } };
+    if (pathname === '/v2/sessions/' + sessionId + '/pending') return { status: 200, data: { pending: [] } };
+    if (pathname === '/v1/sessions/' + sessionId + '/messages') return { status: 200, data: {
+      hasMore: false, messages: searchParams.get('role') === 'user' ? [] : rows.filter(row => row.seq > Number(searchParams.get('afterSeq'))),
+    } };
+    throw new Error('Unexpected Home read ' + request);
+  });
+  onTestFinished(() => { http.mockRestore(); });
+  const materialize = (input: Parameters<typeof materializeAuthorizedWorkflowSessionReview>[0]) =>
+    materializeAuthorizedWorkflowSessionReview(input, { surface: 'agent' }, {
+    credentials: { token: 'token', encryption: null }, serverId: 'home',
+    actionExecutor: { execute: async () => { throw new Error('No action should be started'); } },
+    resolveReviewServices: async () => ({ comments: async () => { throw new Error('No findings should be written'); } }),
+    readTryItView: async ({ browserSessionId, viewId }) => {
+      expect(browserSessionId).toBe(sessionId);
+      expect(viewId).toBe(reviewTryItViewIdV1(reviewRound, reviewerId, 'desktop', invocationRecordId));
+      if (browserGone) return { actions: [], recordings: [] };
+      return {
+        actions: [{ requestId: 'customers-request', actionId: 'browser.automation.check', status: 'succeeded',
+          timelineEntryId: 'customers-chapter', ...(ambiguousRequest ? { ambiguousRequestId: true } : {}), check: { met: true, expected: 'Customers', observed: 'Customers' } }],
+        recordings: [{ recordingId: 'ledger-film', coverage: 'complete', sessionId,
+          mediaRef: { refKind: 'sessionMedia', mediaKind: 'video', mediaId: 'ledger-video', mimeType: 'video/webm', sizeBytes: 27 },
+          chapters: [{ v: 1, chapterId: 'customers-chapter', actionId: 'browser.automation.check', startOffsetMs: 1, endOffsetMs: 5,
+            status: 'succeeded', requesterClass: 'agent', actionKind: 'check', diagnosticsRefs: [] }] }],
+      };
+    },
+  });
+  const receipt = textless && issue ? await createWorkflowSessionStepExecutor({
+    credentials: { token: 'token', encryption: null },
+    prepareConversation: async () => { throw new Error('An admitted input is observed in place'); },
+    materializeConversation: async () => { throw new Error('An admitted input is observed in place'); },
+    sessionInput: {
+      enqueue: async () => { throw new Error('An admitted input is observed in place'); },
+      observe: async () => ({ ok: true, sessionId, localId: localInputId,
+        result: { kind: 'fulfilled', outcome: { kind: 'failed', runtimeIssueV1: issue } } }),
+    },
+    materializeReview: materialize,
+  })({
+    ...params, execution: {}, executionTarget: { kind: 'session' }, authorization,
+    step: { ...params.step, kind: 'step', document: { text: 'Explore', references: [], attachments: [] }, input: [],
+      result: { kind: 'json', schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema) } },
+    invocation: { ...params.invocation, execution: { kind: 'session', sessionId, localInputId } },
+    input: { ...params.input, text: 'Explore', references: [], attachments: [] },
+    beforeInputAdmission: async () => { throw new Error('An admitted input is observed in place'); }, onInputAccepted: async () => {},
+  }) : projectWorkflowSessionReviewResult(params, await materialize({ params, sessionId, localInputId, rawText,
+    ...(issue ? { interruption: { code: issue.code, runtimeIssueV1: issue } } : {}) }), rawText);
+  expect(receipt.kind).toBe('completed');
+  if (receipt.kind !== 'completed') throw new Error('Expected a Review receipt');
+  const outcome = ReviewStartTerminalValueV1Schema.parse(receipt.result).perEngineOutcome[0];
+  if (browserGone) {
+    expect(outcome).toMatchObject({ outcome: 'completed', reviewOutcome: 'partial', tryIt: {
+      steps: [{ scenarioId: 'view-customers', targetId: 'desktop', verification: 'self_reported', verdict: 'not_run',
+        reason: expect.stringContaining('customers-request'), actions: [], moments: [] }],
+      recordings: [],
+    } });
+    return;
+  }
+  if (ambiguousRequest) {
+    expect(outcome).toMatchObject({ outcome: 'completed', reviewOutcome: 'partial', tryIt: {
+      steps: [{ scenarioId: 'view-customers', targetId: 'desktop', verification: 'self_reported', verdict: 'not_run',
+        actions: [], moments: [] }],
+      recordings: [{ recordingId: 'ledger-film' }],
+    } });
+    return;
+  }
+  expect(outcome).toMatchObject({ tryIt: { recordings: [{ recordingId: 'ledger-film', sessionId, mediaRef: { mediaId: 'ledger-video' } }] } });
+  if (earlier || (explore && posts)) {
+    expect(outcome).toMatchObject({ ...(issue
+      ? { outcome: 'failed', errorCode: issue.code, runtimeIssueV1: issue }
+      : { outcome: 'completed', reviewOutcome: earlier ? 'complete' : 'partial' }), tryIt: {
+      steps: [{ scenarioId: earlier ? 'last-readable' : 'view-customers', targetId: 'desktop',
+        ...(earlier ? { verdict: 'passed', verification: 'checked' } : { verdict: 'not_run', verification: 'self_reported' }),
+        actions: [{ requestId: 'customers-request' }], moments: [{ recordingId: 'ledger-film', chapterId: 'customers-chapter' }] }],
+    } });
+    if (earlier) expect(outcome?.questionSummary?.overviewMarkdown).toBe('last-readable');
+    else {
+      expect(outcome?.tryIt?.notCovered).toContain('The tester did not return a readable Try it report.');
+      expect(outcome?.tryIt?.sourceTurn).toMatchObject({ sessionId, startSeqInclusive: 2, endSeqInclusive: 7 });
+    }
+    expect(outcome?.tryIt?.recordings[0]?.chapters[0]?.actionId).toBe('browser.automation.check');
+  } else {
+    expect(outcome).toMatchObject({ outcome: 'failed', errorCode: 'invalid_output', tryIt: { steps: [] } });
+  }
 });

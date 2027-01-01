@@ -1,7 +1,7 @@
 import {
   normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelStepRefV1Schema,
   type ReviewTryItActionV1, type ReviewTryItAddedExpectationV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
-  reviewTryItExpectationKeyV1, type ReviewTryItRetryExpectationV1,
+  reviewTryItExpectationKeyV1, type ReviewTryItModelReportV1, type ReviewTryItRetryExpectationV1,
   type ReviewTryItReportV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1, type ReviewTryItTargetV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
@@ -11,6 +11,7 @@ import type { BrowserAutomationReviewEvidence } from '../browser/automation/serv
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import type { AppFeatureDiscoveryV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { normalizeReviewTryItModelReport } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 
 export type ReviewTryItViewFacts = Readonly<{
@@ -51,9 +52,10 @@ export function joinReviewTryItReport(input: Readonly<{
   tryIt: ReviewTryItInputV1; answer: Readonly<Record<string, unknown>> | null;
   views: ReadonlyMap<string, ReviewTryItViewFacts>;
   retry?: readonly ReviewTryItRetryExpectationV1[];
+  postedFeatures?: readonly AppFeatureDiscoveryV1[];
   /** What a person added while this tester worked; null when that couldn't be read. */
   added?: readonly ReviewTryItAddedExpectationV1[] | null;
-}>): Readonly<{ tryIt: ReviewTryItReportV1; evidence: ReadonlyMap<string, ReviewTryItStepRefV1> }> {
+}>): Readonly<{ tryIt: ReviewTryItReportV1; evidence: ReadonlyMap<string, ReviewTryItStepRefV1>; usedFeaturePosts: boolean }> {
   const { round, reviewerId, machineId, tryIt, answer, views } = input;
   const model = normalizeReviewTryItModelReport(answer?.tryIt);
   const setup = model.success ? model.data.howToTry : undefined;
@@ -66,7 +68,16 @@ export function joinReviewTryItReport(input: Readonly<{
     .map(recording => ({ ...recording, targetId })) ?? []);
   const notCovered = model.success ? [...redactTranscriptSecrets(model.data.notCovered)] : ['The tester did not return a readable Try it report.'];
   if (input.added === null) notCovered.push('Expectations added while the tester worked couldn’t be read.');
-  const scenarios = model.success ? model.data.scenarios : [];
+  const posts = !model.success && tryIt.exploreApp ? input.postedFeatures ?? [] : [];
+  const usedFeaturePosts = posts.length > 0;
+  const scenarios: ReviewTryItModelReportV1['scenarios'] = model.success ? model.data.scenarios : posts.map(({ page, evidence }) => {
+    const { name, title, notReached } = page;
+    if (notReached !== undefined) notCovered.push(redactTranscriptSecrets(title + ' — ' + notReached));
+    return { scenarioId: name, title, steps: evidence && notReached === undefined ? [{
+      stepId: name, title, targetId: evidence.targetId, requestIds: [evidence.requestId],
+      verdict: 'not_run', reason: 'The tester posted this feature without a step verdict.',
+    }] : [] };
+  });
   const targetIds = new Set(targets.map(target => target.targetId));
   const retryKeys = input.retry && new Set(input.retry.flatMap(({ scenarioId, targetId, row, steps }) => steps.map(step =>
     reviewTryItStepAddressKeyV1(normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row })))));
@@ -123,7 +134,7 @@ export function joinReviewTryItReport(input: Readonly<{
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
       if (refusedBeforeExecution) continue;
       actions.push(action);
-      if (observedCheck) checks.push({ check: observedCheck, action, ...(checkedPageUrl ? { pageUrl: checkedPageUrl } : {}), ...(timelineEntryId ? { timelineEntryId } : {}) });
+      if (observedCheck && !usedFeaturePosts) checks.push({ check: observedCheck, action, ...(checkedPageUrl ? { pageUrl: checkedPageUrl } : {}), ...(timelineEntryId ? { timelineEntryId } : {}) });
     }
     // Several checks can stand for one step. A failed one decides; it never turns into a pass because another one was met.
     const unmet = checks.find(({ check }) => !check.met);
@@ -132,7 +143,8 @@ export function joinReviewTryItReport(input: Readonly<{
     const deciding = unmet ?? met.at(-1);
     const { check, pageUrl } = deciding ?? {};
     if (ambiguous || contradicted) {
-      steps.push({ ...address, title: redactTranscriptSecrets(step.title), verdict: 'could_not_do', verification: 'unavailable',
+      steps.push({ ...address, title: redactTranscriptSecrets(step.title),
+        verdict: usedFeaturePosts ? step.verdict : 'could_not_do', verification: usedFeaturePosts ? 'self_reported' : 'unavailable',
         reason: ambiguous ? 'It isn’t clear which browser action belongs to this step.'
           : 'One of the tester’s checks failed, but the tester didn’t say that this step failed.', actions: [], moments: [] });
       continue;
@@ -221,5 +233,5 @@ export function joinReviewTryItReport(input: Readonly<{
     if (!address) continue;
     if (linkableAddresses.has(reviewTryItStepAddressKeyV1(address))) evidence.set(id, { ...round, reviewerId, ...address });
   }
-  return { tryIt: report, evidence };
+  return { tryIt: report, evidence, usedFeaturePosts };
 }
