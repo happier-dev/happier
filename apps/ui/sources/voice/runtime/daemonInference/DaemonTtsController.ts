@@ -111,6 +111,7 @@ export class DaemonTtsController {
         onSpeaking: () => void;
         onPlaybackCancelled?: () => void;
         output?: DaemonVoiceInferenceAudioOutput | null;
+        operation?: Parameters<DaemonVoiceInferenceClient['startSegmentedTts']>[0]['operation'];
         signal?: AbortSignal | null;
     }>): Promise<void> {
         if (params.signal?.aborted) {
@@ -165,7 +166,9 @@ export class DaemonTtsController {
                 onSpeaking: notifySpeakingOnce,
                 onPlaybackCancelled: params.onPlaybackCancelled,
                 abortController,
-                startSegmentedTts: this.deps.client.startSegmentedTts.bind(this.deps.client),
+                startSegmentedTts: request => this.deps.client.startSegmentedTts({
+                    ...request, ...(params.operation ? { operation: params.operation } : {}),
+                }),
             });
         } finally {
             params.signal?.removeEventListener('abort', abortListener);

@@ -132,6 +132,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         acquireUserRequestLease: subscribeStatic,
         encryptSecretValue: nothing,
         decryptSecretValue: nothing,
+        captureSettingsSecretOpener: () => nothing,
         onSessionOpenRequested: noop,
         onSessionVisible: noop,
         ensureSessionVisibleForMessageRoute: async (id, options) => {

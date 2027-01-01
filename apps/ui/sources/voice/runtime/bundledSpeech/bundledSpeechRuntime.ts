@@ -134,6 +134,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
     async speak(providerId: string, params: Readonly<{
       text: string;
       readAloudChunkChars?: number;
+      readAloud?: import('@/voice/backends/tts/voiceReadAloudAdmission').VoiceReadAloudAdmission;
       providerConfig: unknown;
       preparation?: BundledSpeechPreparation;
       /** The caller already prepares the next sentence while this one plays. */
@@ -147,7 +148,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
       const { contribution, declaration, settings } = readDescriptor(providerId, 'tts');
       const client = getClient();
       if (params.signal?.aborted || params.preparation?.isCurrent() === false) return;
-      const placement = client.bindOperation?.(contribution, params.originMachineId);
+      const placement = client.bindOperation?.(contribution, params.originMachineId, params.readAloud);
       let config = placement?.kind === 'app' ? placement.config : settings.parseStoredConfig(params.providerConfig);
       if (!config || !isVoiceProviderSettingsJsonObject(config)) {
         throw createRuntimeError('provider_settings_invalid');

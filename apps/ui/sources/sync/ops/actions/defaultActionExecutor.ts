@@ -553,6 +553,7 @@ import { SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/act
 import { SessionPendingWithdrawInputV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { findPendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { storage } from '@/sync/domains/state/storage';
+import { captureVoiceReadAloud } from '@/voice/backends/tts/voiceReadAloudAdmission';
 import { readRememberedEngineSelection } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { chooseSharedSessionQuestionMachine, resolveSharedSessionQuestionRunner } from './sharedSessionSideQuestion';
@@ -3946,7 +3947,8 @@ function deferActionPort<T>(create: () => T): () => T {
     get petAction() { return readPetAction(); },
     voiceConversationAction: async ({ actionId, input, context }) => {
       throwIfAborted(context.signal);
-      if (!accountContext?.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      const settings = accountContext?.readLiveSettings();
+      if (!accountContext || !settings) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       accountContext.assertCurrent();
       if (actionId === 'ui.voice_global.conversations.list') {
         const { executeVoiceConversationHistoryListAction } = await import('@/voice/history/voiceHistoryActions');
@@ -3956,12 +3958,14 @@ function deferActionPort<T>(create: () => T): () => T {
           });
       }
       if (actionId === 'ui.voice_global.say.start' || actionId === 'ui.voice_global.say.stop') {
+        const readAloud = actionId === 'ui.voice_global.say.start'
+          ? captureVoiceReadAloud(settings, accountContext.accountOnlyLifetime)
+          : undefined;
         const { executeVoiceSpeechAction } = await import('./voiceSpeechAction');
         accountContext.assertCurrent();
-        if (!accountContext.readLiveSettings()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         // The Protocol executor admitted this exact Action's closed input before entering this port.
         return await withAccountLifetime(context.signal, signal =>
-          executeVoiceSpeechAction(actionId, input as Parameters<typeof executeVoiceSpeechAction>[1], signal, opts?.voiceSpeechSource));
+          executeVoiceSpeechAction(actionId, input as Parameters<typeof executeVoiceSpeechAction>[1], signal, opts?.voiceSpeechSource, readAloud));
       }
       if (isVoiceHistoryActionId(actionId)) {
         const [{ executeVoiceHistoryAction }, { getDefaultVoiceHistoryConsumer }, { saveVoiceHistoryExportArtifact }] = await Promise.all([

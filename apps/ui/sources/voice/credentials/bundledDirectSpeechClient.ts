@@ -11,7 +11,7 @@ import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-import { captureAccountVoiceSpeechCredential } from './accountVoiceOperationService';
+import { captureAccountVoiceSpeechCredential, type BoundAccountVoiceSpeechSettings } from './accountVoiceOperationService';
 import { VoiceCredentialClientError } from './selectedMachineClient';
 
 const transport = createFetchPluginHttpRuntime(runtimeFetchManualResponse);
@@ -21,10 +21,11 @@ export function createBundledDirectSpeechClient(input: Readonly<{
   providerId: string;
   contribution: PluginContributionIdentityV1;
   declaration: Extract<VoiceProviderContribution, { kind: 'speech' }>;
+  admitted?: BoundAccountVoiceSpeechSettings;
 }>) {
   const { runtime } = input;
-  const serverId = getAppliedActiveServerSnapshot().serverId;
-  const lifetime = captureActiveServerAccountScopeLifetime();
+  const lifetime = input.admitted?.lifetime ?? captureActiveServerAccountScopeLifetime();
+  const serverId = lifetime?.scope.serverId ?? getAppliedActiveServerSnapshot().serverId;
   const isCurrent = () => lifetime?.isCurrent() === true;
   const credential = captureAccountVoiceSpeechCredential({ ...input, isCurrent });
   async function run<T>(
@@ -39,6 +40,7 @@ export function createBundledDirectSpeechClient(input: Readonly<{
   ): Promise<T> {
     return await runWithServerAccountScopeRequestGuard({
       scope: { serverId },
+      accountLifetime: input.admitted?.lifetime,
       isCurrent,
       signal: callerSignal ?? undefined,
       staleError: () => new VoiceCredentialClientError('cancelled'),

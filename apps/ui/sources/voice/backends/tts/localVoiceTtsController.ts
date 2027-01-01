@@ -36,11 +36,11 @@ export function createLocalVoiceTtsController(options?: Readonly<{
   }
 
   const playback = createVoicePlaybackController();
-  const readAdmission = (settings: ReturnType<typeof storage.getState>['settings']) =>
+  const readAdmission = (settings: ReturnType<typeof storage.getState>['settings'], serverId: string) =>
     projectVoiceReadAloudAdmissionReadiness({ voice: settings.voice,
       voiceAvailability: resolveFeatureAvailabilityArm(resolveRuntimeFeatureDecisionFromSnapshot({
         featureId: 'voice', settings,
-        snapshot: getCachedServerFeaturesSnapshot({ serverId: getAppliedActiveServerSnapshot().serverId }) ?? { status: 'loading' },
+        snapshot: getCachedServerFeaturesSnapshot({ serverId }) ?? { status: 'loading' },
       })),
     });
   const useSharedSayStore = options?.useSharedSayStore === true;
@@ -136,8 +136,9 @@ export function createLocalVoiceTtsController(options?: Readonly<{
     },
     say: async (ctx) => {
       if (ctx.signal?.aborted) return { status: 'cancelled' };
-      const settings = storage.getState().settings;
-      const admission = readAdmission(settings);
+      const settings = ctx.readAloud?.settings ?? storage.getState().settings;
+      const serverId = ctx.readAloud?.lifetime.scope.serverId ?? getAppliedActiveServerSnapshot().serverId;
+      const admission = readAdmission(settings, serverId);
       if (admission) throw Object.assign(new Error(admission.code), { code: admission.code });
       controller.stopSay();
       const epoch = playback.captureEpoch();

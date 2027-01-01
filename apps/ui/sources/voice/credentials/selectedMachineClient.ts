@@ -1,5 +1,6 @@
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -45,6 +46,8 @@ export type BoundVoiceMachineOperation = Readonly<{
   invoke(method: string, payload: unknown, signal?: AbortSignal | null): Promise<unknown>;
 }>;
 
+export type AccountVoiceMachineOperation = BoundVoiceMachineOperation & Readonly<{ lifetime: ServerAccountScopeLifetime }>;
+
 export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMachineClientDeps>) {
   const resolved: SelectedVoiceMachineClientDeps = {
     // Shared speech clients are constructed while the sync/Voice import graph
@@ -66,7 +69,7 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
   };
 
   const dispatch = async (
-    scope: ReturnType<typeof captureScope>,
+    scope: ReturnType<typeof captureScope> & Readonly<{ lifetime?: ServerAccountScopeLifetime }>,
     machineId: string,
     method: string,
     payload: unknown,
@@ -78,6 +81,7 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
       return await runWithServerAccountScopeRequestGuard({
         scope: { serverId: scope.serverId },
         isCurrent: scope.isCurrent,
+        accountLifetime: scope.lifetime,
         signal: signal ?? undefined,
         staleError: () => new VoiceCredentialClientError('cancelled'),
       }, async guard => {
@@ -112,6 +116,10 @@ export function createSelectedVoiceMachineClient(deps?: Partial<SelectedVoiceMac
 
   return Object.freeze({
     tryBindOperation,
+    bindAccountOperation(machineId: string, lifetime: ServerAccountScopeLifetime): AccountVoiceMachineOperation {
+      const scope = { ...lifetime.scope, isCurrent: lifetime.isCurrent, lifetime };
+      return { machineId, lifetime, invoke: (method, payload, signal) => dispatch(scope, machineId, method, payload, signal) };
+    },
     /**
      * The dispatched machine is the authority for this call.
      *

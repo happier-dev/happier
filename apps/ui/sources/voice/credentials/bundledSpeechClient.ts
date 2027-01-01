@@ -37,6 +37,9 @@ function getSpeechTarget(entry: VoiceProviderRegistryEntry) {
   });
 }
 
+type AdmittedSpeechPlacement = import('./accountVoiceOperationService').BoundAccountVoiceSpeechSettings
+  & Readonly<{ machine: BoundVoiceMachineOperation | null }>;
+
 type SpeechPlacement =
   | { kind: 'machine'; operation: BoundVoiceMachineOperation }
   | { kind: 'app'; config: VoiceSpeechSettingsCorrespondence['settings']; operation: ReturnType<typeof createBundledDirectSpeechClient> };
@@ -48,21 +51,21 @@ export class BundledSpeechDaemonClient {
     this.machine = createSelectedVoiceMachineClient(deps);
   }
 
-  bindOperation(entry: VoiceProviderRegistryEntry, originMachineId?: string | null): SpeechPlacement {
+  bindOperation(entry: VoiceProviderRegistryEntry, originMachineId?: string | null, admitted?: AdmittedSpeechPlacement): SpeechPlacement {
     const target = getSpeechTarget(entry);
-    const machine = this.machine.tryBindOperation(originMachineId);
+    const machine = admitted ? admitted.machine : this.machine.tryBindOperation(originMachineId);
     if (machine) return { kind: 'machine', operation: machine };
     const runtime = getBundledDirectSpeech(entry);
     if (!runtime) throw new VoiceCredentialClientError('machine_unavailable');
     const settings = entry.providerSettings;
-    const envelope = storage.getState().settings.voiceSettingsV1.providers[entry.providerId];
+    const envelope = (admitted?.settings ?? storage.getState().settings).voiceSettingsV1.providers[entry.providerId];
     try {
       const { settings: config } = resolveVoiceSpeechSettingsCorrespondence({
         contribution: target.declaration,
         settings: settings?.parseStoredConfig(envelope?.config ?? settings.defaultConfig),
       });
       return { kind: 'app', config, operation: createBundledDirectSpeechClient({
-        runtime, providerId: entry.providerId, contribution: target.ref, declaration: target.declaration,
+        runtime, providerId: entry.providerId, contribution: target.ref, declaration: target.declaration, admitted,
       }) };
     } catch {
       throw new VoiceCredentialClientError('provider_settings_invalid');

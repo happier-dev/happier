@@ -4529,8 +4529,19 @@ class Sync {
      * Prefer this over adding per-field helpers unless a field needs special handling.
      */
     public decryptSecretValue(input: import('./encryption/secretSettings').SecretString | null | undefined): string | null {
-        if (input?.encryptedValue?.t === 'enc-v2') return this.encryption?.openStoredAccountSettingsSecret(input) ?? null;
-        return decryptSecretValueWithKeys(input, this.settingsSecretsReadKeys);
+        return this.openSettingsSecret(input, this.encryption, this.settingsSecretsReadKeys);
+    }
+
+    private openSettingsSecret(input: Parameters<Sync['decryptSecretValue']>[0],
+        encryption: Sync['encryption'], keys: Sync['settingsSecretsReadKeys']): string | null {
+        if (input?.encryptedValue?.t === 'enc-v2') return encryption?.openStoredAccountSettingsSecret(input) ?? null;
+        return decryptSecretValueWithKeys(input, keys);
+    }
+
+    /** Retain the opener used by the Account whose settings a caller just read. */
+    public captureSettingsSecretOpener(): Sync['decryptSecretValue'] {
+        const { encryption, settingsSecretsReadKeys } = this;
+        return input => this.openSettingsSecret(input, encryption, settingsSecretsReadKeys);
     }
 
     async #init() {

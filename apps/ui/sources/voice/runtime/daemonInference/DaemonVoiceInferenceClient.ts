@@ -392,10 +392,14 @@ export class DaemonVoiceInferenceClient {
         speed: number | null;
         output: DaemonVoiceInferenceAudioOutput;
         signal?: AbortSignal | null;
+        operation?: import('@/voice/credentials/selectedMachineClient').AccountVoiceMachineOperation;
     }>): Promise<DaemonSegmentedTtsSession> {
-        const cleanupRpc = this.captureCleanupRpc();
-        const account = captureActiveServerAccountScopeLifetime();
-        const machineTarget = await this.resolveMachineTarget();
+        const operation = params.operation;
+        const account = operation?.lifetime ?? captureActiveServerAccountScopeLifetime();
+        const cleanupRpc = operation
+            ? (request: Parameters<typeof machineRpcWithServerScope>[0]) => operation.invoke(request.method, request.payload)
+            : this.captureCleanupRpc();
+        const machineTarget = operation ?? await this.resolveMachineTarget();
         const presentTtsFailure = (error: unknown) => {
             const code = readSafeVoiceRuntimeFailureCode(error);
             if (isVoiceHomeUnreachableFailure(error)) {
@@ -415,7 +419,9 @@ export class DaemonVoiceInferenceClient {
             request: Omit<Parameters<typeof machineRpcWithServerScope>[0], 'machineId'>,
         ) => {
             try {
-                const response = parseSchema(schema, await this.deps.machineRpcWithServerScope({ ...request, machineId: machineTarget.machineId }));
+                const response = parseSchema(schema, await (operation
+                    ? operation.invoke(request.method, request.payload, request.signal)
+                    : this.deps.machineRpcWithServerScope({ ...request, machineId: machineTarget.machineId })));
                 throwIfErrorResponse(response);
                 return response;
             } catch (error) {
