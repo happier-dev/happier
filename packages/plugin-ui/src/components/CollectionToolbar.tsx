@@ -38,7 +38,7 @@ import { ListCollectionSearchActionContext } from './listCollectionHeader.js';
 import { CollectionFilterMenu, type CollectionFilter } from './CollectionConditionEditor.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import {
-  Menu, SheetMenu, type MenuGroup, type MenuItem, type MenuRadioGroup, type SheetMenuContentControls,
+  Menu, SheetMenu, type MenuGroup, type MenuItem, type MenuRadioGroup, type PopoverSheet, type SheetMenuContentControls,
 } from './Overlay.js';
 import { Status } from './Status.js';
 import type { TextTone } from './Text.js';
@@ -166,7 +166,16 @@ export type CollectionToolbarProps = Readonly<{
   primary?: Readonly<{ label: string; testID?: string } & (
     | { onPress: () => unknown; menu?: undefined }
     /** The action needs one choice first (Run workflow: which workflow; Design: which starter): the primary opens it as a menu. */
-    | { menu: Readonly<{ items: readonly MenuItem[]; groups?: readonly MenuGroup[]; onSelect: (id: string) => void }>; onPress?: undefined }
+    | {
+        menu: Readonly<{
+          items: readonly MenuItem[];
+          groups?: readonly MenuGroup[];
+          onSelect: (id: string) => void;
+          /** On a phone the choices open as `SheetMenu`'s bottom sheet, titled; a wider screen keeps the anchored menu. */
+          sheet?: PopoverSheet;
+        }>;
+        onPress?: undefined;
+      }
   )>;
   freshness?: CollectionToolbarFreshness | null;
   /** Put freshness and Refresh on the Collection status line when wide, and in More when folded. */
@@ -863,12 +872,13 @@ function PrimaryControl(props: Readonly<{ primary: NonNullable<CollectionToolbar
   const [open, setOpen] = useState(false);
   const testID = primary.testID === undefined ? {} : { testID: primary.testID };
   if (primary.menu !== undefined) {
-    return (
-      <Menu open={open} onOpenChange={setOpen} placement="bottom" trigger={primary.label} triggerIcon="add"
-        triggerAppearance={plain ? 'text' : folded ? 'well' : 'primary'} triggerAccessibilityLabel={primary.label}
-        items={primary.menu.items} {...(primary.menu.groups === undefined ? {} : { groups: primary.menu.groups })}
-        onSelect={primary.menu.onSelect} {...testID} />
-    );
+    const { sheet, ...choices } = primary.menu;
+    const menu = {
+      open, onOpenChange: setOpen, placement: 'bottom', trigger: primary.label, triggerIcon: 'add',
+      triggerAppearance: plain ? 'text' : folded ? 'well' : 'primary', triggerAccessibilityLabel: primary.label,
+      ...choices, ...testID,
+    } as const;
+    return sheet === undefined ? <Menu {...menu} /> : <SheetMenu {...menu} sheet={sheet} />;
   }
   return plain
     ? <IconButton icon={props.titleRow

@@ -1388,6 +1388,7 @@ export function DesignHomePage({
                 menu: {
                   items: [],
                   groups: starterMenuGroups,
+                  sheet: { title: say('plugins.design.ui.newDesign', 'New design') },
                   onSelect: (id) => selectStarter(id as DesignHomeStarterId),
                 },
               } } : { accessory: <Row gap="small" align="center">{arrangement}</Row> })}

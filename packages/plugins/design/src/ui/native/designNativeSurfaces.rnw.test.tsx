@@ -1443,6 +1443,41 @@ describe('Design Home (native)', () => {
     expect((await view.page.getAllByRole('menuitem')).length).toBe(7);
   });
 
+  it('opens New design on a phone as the shared sheet, titled, and leaves the page’s other menus anchored', async () => {
+    const opened: Parameters<PluginUiPresentationHost['renderPopover']>[0][] = [];
+    const presentationHost = {
+      renderMarkdown: () => null,
+      renderCodeBlock: () => null,
+      renderPopover: (input: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => {
+        opened.push(input);
+        return input.content({ requestClose: input.onRequestClose, maxHeight: 600 });
+      },
+      renderIcon: ({ name }: { name: string }) => <span data-glyph={name} />,
+      useModalCardPhoneSheet: () => true,
+    };
+    const view = await mount((context) => (
+      <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={presentationHost}>
+        {renderHome(context)}
+      </PluginUiHostPresentationScope>
+    ), catalog);
+    await fold(view);
+    await view.press('More');
+    expect(opened.at(-1)?.sheet).toBeUndefined();
+    await view.press('More');
+    await view.press('New design');
+    const { sheet, menu } = opened.at(-1)!;
+    expect(sheet).toEqual({ title: 'New design' });
+    // The same starters in three parted groups, each with its glyph and its line.
+    expect(menu?.groups?.map((group) => group.items.map((item) => item.label))).toEqual([
+      ['Blank', 'Redesign a live page', 'Import from Figma'],
+      ['Import DESIGN.md', 'Extract a design system', 'Browse design systems'],
+      ['Import assets'],
+    ]);
+    expect(menu?.groups?.flatMap((group) => group.items).every((item) => item.icon && item.subtitle)).toBe(true);
+    await view.pressStarting('Blank', 'menuitem');
+    expect(view.text()).toContain('Create a design');
+  });
+
   it('says why a design could not be made in the host’s words for its typed refusal', async () => {
     const view = await mount(renderHome, (id, input) => {
       if (id === DESIGN_ACTION_IDS.create) throw new PluginError({ code: 'target_unavailable' });
