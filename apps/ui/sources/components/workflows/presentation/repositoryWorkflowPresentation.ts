@@ -77,10 +77,18 @@ export function resolveRepositoryWorkflowProblem(error: unknown, file?: string) 
         message: issue ? formatWorkflowIssueText(issue) : problem.message };
 }
 
+export function isRepositoryWorkflowNameTaken(error: unknown): boolean {
+    const details = error instanceof WorkflowActionError && error.code === 'currentness_conflict' ? error.rawDetails : null;
+    return details !== null && typeof details === 'object' && 'errorCode' in details && details.errorCode === 'expected_file_absent';
+}
+
 /** Why a Save did not write the file. The edits stay in the editor either way. */
 export function resolveRepositoryWorkflowSaveProblem(error: unknown, path: string, creating: boolean) {
     const problem: ReturnType<typeof resolveRepositoryWorkflowProblem> & Readonly<{ fileDeleted?: boolean; fileChanged?: boolean }> = resolveRepositoryWorkflowProblem(error);
     if (problem.code !== 'currentness_conflict') return problem;
+    if (creating && isRepositoryWorkflowNameTaken(error)) {
+        return { ...problem, title: t('reviewTests.nameTaken'), message: undefined };
+    }
     const message = t('workflows.save.conflictBody');
     const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
     return details && typeof details === 'object' && 'errorCode' in details && details.errorCode === 'expected_file_missing'

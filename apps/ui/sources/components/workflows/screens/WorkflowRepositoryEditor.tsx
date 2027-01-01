@@ -278,12 +278,16 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
                 : { yaml: authoredYaml ?? value };
             let { workflow } = seed;
             if (creating) {
-                const { rows } = await listRepositoryWorkflows({ project: seed.project, accountLifetime: lifetime });
-                const taken = new Set(rows.map(row => row.path.slice(row.path.lastIndexOf('/') + 1)));
-                const chosen = seed.newTest?.path;
-                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(chosen && rows.every(row => row.path !== chosen) ? chosen
-                    : `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(authoredDocument?.title ?? '', taken)}`) });
-                if (!isCurrent()) return null;
+                const title = authoredDocument?.title ?? '';
+                const testSeed = seed.newTest;
+                let destination = testSeed && title === (testSeed.document.title?.trim() ?? '') ? testSeed.path : undefined;
+                if (destination === undefined) {
+                    const { rows } = await listRepositoryWorkflows({ project: seed.project, accountLifetime: lifetime });
+                    if (!isCurrent()) return null;
+                    const taken = new Set(rows.map(row => row.path.slice(row.path.lastIndexOf('/') + 1)));
+                    destination = WorkflowRepositoryPathV1Schema.parse(`${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(title, taken)}`);
+                }
+                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: destination });
             }
             const result = await saveRepositoryWorkflowEditorDefinition({ project: seed.project, workflow, accountLifetime: lifetime,
                 expectedHash: baseline.digest, content,

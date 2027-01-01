@@ -286,6 +286,19 @@ it('opens the editor with the test and the file chosen for it, or with an ordina
   await atHome.unmount();
 });
 
+it('keeps an invalid repository filename in the sheet until it is corrected', async () => {
+  const { screen, onClose } = await open([TESTER], CHECKOUT, 'rename');
+  await typeInto(screen, 'review-test:file:rename', '../outside.yaml');
+  expect(screen.findHostByTestId('review-test:edit:rename')?.props.disabled).toBe(true);
+  expect(actions.pushed).toEqual([]);
+  expect(onClose).not.toHaveBeenCalled();
+  await typeInto(screen, 'review-test:file:rename', 'fixed.yaml');
+  expect(screen.findHostByTestId('review-test:edit:rename')?.props.disabled).not.toBe(true);
+  await screen.pressByTestIdAsync('review-test:edit:rename');
+  expect(actions.pushed.at(-1)).toMatchObject({ params: { projectSourceId: 'ledger-project' } });
+  await screen.unmount();
+});
+
 it('does not save while a step is undecided, says so, and then saves what the person decided', async () => {
   const { screen } = await open([TESTER], CHECKOUT, 'sign-in');
   expect(screen.getTextContent()).toContain('1 step needs your decision');

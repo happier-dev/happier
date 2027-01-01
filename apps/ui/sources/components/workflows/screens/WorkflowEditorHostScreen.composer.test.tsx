@@ -1180,11 +1180,14 @@ describe('editor workflow composer', () => {
                     if (!document) return null;
                     return { ...receipt(workflow), document, yaml: await serializeWorkflowDocumentYamlV1(document) }; } }),
             await answerExternalActionAccountForHome(home, appliedHome.serverId, { ...machine, actionId: 'workflow.definition.update',
+                failure: result => result === null ? { errorCode: 'currentness_conflict', error: 'exists',
+                    details: { errorCode: 'expected_file_absent' } } : null,
                 execute: async (input, { target }) => {
                     atProject(target);
                     const { workflow, expectedHash, yaml, definition, title } = input as { workflow: string; expectedHash: string | null; yaml?: string; definition?: unknown; title?: string };
-                    expect(expectedHash).toBe(digests.get(workflow) ?? null);
                     writes.push({ workflow, expectedHash });
+                    if (expectedHash === null && files.has(workflow)) return null;
+                    expect(expectedHash).toBe(digests.get(workflow) ?? null);
                     const parsed = yaml === undefined ? undefined : await parseWorkflowDocumentYamlIngressV1(yaml);
                     files.set(workflow, parsed?.ok ? parsed.document
                         : { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition: WorkflowDefinitionV1Schema.parse(definition) });
@@ -1368,7 +1371,8 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each([{ free: true, file: 'kept' }, { free: false, file: 'renaming-keeps-the-results' }])('opens a test that isn’t saved yet and writes the file chosen for it, or the next free one ($file)', async ({ free, file }) => {
+    it.each([true, false])('creates only the explicitly chosen test file (available: %s)', async free => {
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { createRepositoryWorkflowEditorRoute } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
         const files = new Map<string, WorkflowDocumentV1>([[free ? repositorySignIn : 'repo:.happier/workflows/kept.yaml', repositoryTest('Sign in')]]);
@@ -1382,10 +1386,25 @@ describe('editor workflow composer', () => {
             expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).toMatchObject({ name: 'Renaming keeps the results', purpose: 'test' });
             expect(writes).toEqual([]);
             await screen.pressByTestIdAsync(`${prefix}-save`);
-            const kept = `repo:.happier/workflows/${file}.yaml`;
-            await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: kept }));
-            expect(writes).toEqual([{ workflow: kept, expectedHash: null }]);
-            expect(files.get(kept)).toMatchObject({ title: 'Renaming keeps the results', definition: { purpose: 'test', inputs: [appAddress] } });
+            const kept = 'repo:.happier/workflows/kept.yaml';
+            await waitForHomeGovernance(() => expect(writes).toEqual([{ workflow: kept, expectedHash: null }]));
+            if (free) {
+                await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: kept }));
+                expect(files.get(kept)).toMatchObject({ title: 'Renaming keeps the results', definition: { purpose: 'test', inputs: [appAddress] } });
+            } else {
+                await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard)
+                    .some(card => card.props.title === 'reviewTests.nameTaken')).toBe(true));
+                expect(files.get(kept)?.title).toBe('Sign in');
+                expect(files.size).toBe(1);
+                expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get().name).toBe('Renaming keeps the results');
+                await act(async () => screen.changeTextByTestId(`${prefix}-name`, 'Renamed after collision'));
+                await screen.pressByTestIdAsync(`${prefix}-save`);
+                const renamed = 'repo:.happier/workflows/renamed-after-collision.yaml';
+                await waitForHomeGovernance(() => expect(address().params).toMatchObject({ projectSourceId: 'shop-checkout', workflow: renamed }));
+                expect(writes).toEqual([{ workflow: kept, expectedHash: null }, { workflow: renamed, expectedHash: null }]);
+                expect(files.get(renamed)).toMatchObject({ title: 'Renamed after collision', definition: { purpose: 'test', inputs: [appAddress] } });
+                expect(files.get(kept)).toEqual(repositoryTest('Sign in'));
+            }
         } finally {
             await screen.unmount();
         }

@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useReviewWorkflowCapture } from '@/components/workflows/authoring/useReviewWorkflowCapture';
 import { useWorkflowCheckoutProject, WorkflowCheckoutNeedsProject } from '@/components/workflows/library/WorkflowCheckoutProject';
 import { WorkflowRepositoryTarget } from '@/components/workflows/library/WorkflowRepositorySection';
+import { isRepositoryWorkflowNameTaken } from '@/components/workflows/presentation/repositoryWorkflowPresentation';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowStartRefusal } from '@/components/workflows/run/WorkflowStartRefusal';
 import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
@@ -37,7 +38,6 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalChromeCardConfig } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
-import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { allocateWorkflowDefinitionId, createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { readRepositoryWorkflowYaml, updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
@@ -296,8 +296,12 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     : selected.length === 0 ? t('reviewTests.chooseTest')
       : pending.some(nothingLeft) ? t('reviewTests.noSteps')
         : pending.some(addressWrong) ? t('reviewWalkthrough.start.tryIt.addressInvalid') : null;
+  const repositoryDestination = (draft: TestDraft) => {
+    const path = WorkflowRepositoryPathV1Schema.safeParse(filePath(draft));
+    return project && path.success ? { kind: 'repository' as const, project, path: path.data } : null;
+  };
   const ready = blocked === null && pending.length > 0 && pending.every(draft => draft.name.trim() !== '')
-    && (place === 'account' || (project !== null && pending.every(draft => WorkflowRepositoryPathV1Schema.safeParse(filePath(draft)).success)));
+    && (place === 'account' || pending.every(draft => repositoryDestination(draft) !== null));
 
   const save = useEventCallback(async () => {
     if (!ready || operation.current || !lifetime.isCurrent()) return;
@@ -313,8 +317,11 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         const definition = definitionOf(draft);
         try {
           let to: ReviewTestDestination;
-          if (place === 'repository' && project) to = { kind: 'repository', project, path: filePath(draft) };
-          else {
+          if (place === 'repository') {
+            const destination = repositoryDestination(draft);
+            if (!destination) return;
+            to = destination;
+          } else {
             const definitionId = draft.definitionId ?? await client.allocate(controller.signal);
             if (!current()) return;
             update(draft.id, { definitionId });
@@ -325,7 +332,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
           update(draft.id, { saved });
         } catch (error) {
           if (!current()) return;
-          if (isNameTaken(error)) { update(draft.id, { nameTaken: true }); setOpened(draft.id); continue; }
+          if (isRepositoryWorkflowNameTaken(error)) { update(draft.id, { nameTaken: true }); setOpened(draft.id); continue; }
           // The owner's refusal holds for the next test too; what is saved stays saved.
           setProblem(resolveWorkflowProblemPresentation(error));
           return;
@@ -385,13 +392,19 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       : { pathname: '/workflows/[id]', params: { id: saved.definitionId, serverId: lifetime.scope.serverId } });
   };
   const editDraft = (draft: TestDraft) => {
+    if (!lifetime.isCurrent()) return;
     const title = draft.name.trim();
     const definition = definitionOf(draft);
-    const path = WorkflowRepositoryPathV1Schema.safeParse(filePath(draft));
-    // The editor saves it where the sheet would have.
-    const route = place === 'repository' && project && path.success && lifetime.isCurrent()
-      ? createRepositoryWorkflowEditorRoute({ project, workflow: '', newTest: { path: path.data, document: { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition } } }, lifetime)
-      : draft.openEditor(draft.editorIndex, { name: title, definition });
+    if (place === 'account') {
+      const route = draft.openEditor(draft.editorIndex, { name: title, definition });
+      if (route) goTo(route);
+      return;
+    }
+    const destination = repositoryDestination(draft);
+    if (!destination) return;
+    const route = createRepositoryWorkflowEditorRoute({ project: destination.project, workflow: '', newTest: {
+      path: destination.path, document: { kind: 'happier.workflow', version: 1, ...(title ? { title } : {}), definition },
+    } }, lifetime);
     if (route) goTo(route);
   };
   const runner = useWorkflowComposerStart({ project: project ?? folder ?? undefined, accountLifetime: lifetime,
@@ -457,7 +470,8 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   </HappierField>
     {draft.nameTaken ? <View style={styles.link}><TextLinkButton testID={`review-test:compare:${draft.id}`} size="body" disabled={locked}
       label={t('workflows.destination.repository.compareFile')} onPress={() => { void compareWithFile(draft); }} /></View> : null}</>;
-  const editorLink = (draft: TestDraft) => draft.saved ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body" disabled={locked}
+  const editorLink = (draft: TestDraft) => draft.saved ? null : <View style={styles.link}><TextLinkButton testID={`review-test:edit:${draft.id}`} size="body"
+    disabled={locked || (place === 'repository' && !repositoryDestination(draft))}
     label={t('reviewTests.openInEditor')} onPress={() => editDraft(draft)} /></View>;
 
   /** How trying it stands, on the line of the steps it is about. */
@@ -546,11 +560,6 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
       {props.setChrome ? null : footer}
     </View>
   </CorePluginUiPresentationScope>;
-}
-
-function isNameTaken(error: unknown): boolean {
-  const details = error instanceof WorkflowActionError && error.code === 'currentness_conflict' ? error.rawDetails : null;
-  return details !== null && typeof details === 'object' && 'errorCode' in details && details.errorCode === 'expected_file_absent';
 }
 
 const whyNot = (draft: TestDraft): string => t(draft.captured.unresolved.some(item => item.reason === 'unsupported_target') ? 'reviewTests.onlyBrowser' : 'reviewTests.noSteps');
