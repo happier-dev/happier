@@ -8,15 +8,25 @@ function proseSpans(text: string): { start: number; prose: string }[] {
   const markdown = text.replace(/<(\/?options?>)/gi, 'x$1');
   const spans: { start: number; prose: string }[] = [];
   let start = 0;
+  let cursor = 0;
+  let prose = '';
   parseMarkdownSyntax(markdown).iterate({
     enter(node) {
-      if (!isMarkdownCodeBlock(node) && node.name !== 'InlineCode') return;
-      if (node.from > start) spans.push({ start, prose: text.slice(start, node.from) });
-      start = node.to;
-      return false;
+      if (isMarkdownCodeBlock(node)) {
+        if (node.from > start) spans.push({ start, prose: prose + text.slice(cursor, node.from) });
+        start = cursor = node.to;
+        prose = '';
+        return false;
+      }
+      if (node.name === 'InlineCode') {
+        // Inline code may occur inside a choice label. Only its markup is inert.
+        prose += text.slice(cursor, node.from) + text.slice(node.from, node.to).replace(/</g, 'x');
+        cursor = node.to;
+        return false;
+      }
     },
   });
-  if (start < text.length) spans.push({ start, prose: text.slice(start) });
+  if (start < text.length) spans.push({ start, prose: prose + text.slice(cursor) });
   return spans;
 }
 
@@ -35,11 +45,14 @@ export function parseOptionsFromText(text: string): { text: string; options: str
     const block = /<options>([\s\S]*?)<\/options>/i.exec(prose);
     if (!block) continue;
 
-    const options: string[] = [];
-    for (const [, value] of block[1].matchAll(/<option>(.*?)<\/option>/gi)) {
-      if (value.trim()) options.push(value.trim());
-    }
     const index = start + block.index;
+    const bodyStart = index + '<options>'.length;
+    const options: string[] = [];
+    for (const option of block[1].matchAll(/<option>(.*?)<\/option>/gi)) {
+      const valueStart = bodyStart + option.index + '<option>'.length;
+      const value = text.slice(valueStart, valueStart + option[1].length).trim();
+      if (value) options.push(value);
+    }
     return {
       text: (text.slice(0, index) + text.slice(index + block[0].length)).trimEnd(),
       options,

@@ -40,6 +40,21 @@ describe('Gemini options', () => {
     });
   });
 
+  it('extracts choices with inline code in their labels', () => {
+    const text = 'What next?\n\n<options>\n<option>Run `npm test`</option>\n<option>Stop</option>\n</options>';
+    expect(parseOptionsFromText(text)).toEqual({
+      text: 'What next?',
+      options: ['Run `npm test`', 'Stop'],
+    });
+    expect(hasIncompleteOptions(text)).toBe(false);
+  });
+
+  it('keeps literal XML as part of a choice label when it is inline code', () => {
+    const label = 'Write `</option></options>`';
+    const text = `<options><option>${label}</option></options>`;
+    expect(parseOptionsFromText(text)).toEqual({ text: '', options: [label] });
+  });
+
   it('ignores incomplete options inside unclosed fences but detects them in prose', () => {
     expect(hasIncompleteOptions('```xml\n<options>')).toBe(false);
     expect(hasIncompleteOptions('```xml\n</options>\n```\n<options>')).toBe(true);
