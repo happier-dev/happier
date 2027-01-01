@@ -70,6 +70,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   agentId: string;
   signal: AbortSignal;
   isCurrent(): boolean;
+  workflowTriggerAsk?: true;
   /** Reports the selected concrete transport before the Session handshake. */
   onSessionOpening?: () => void;
   services: PluginServices;
@@ -115,6 +116,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     agentId: params.agentId,
     signal: params.signal,
     isCurrent: params.isCurrent,
+    ...(params.workflowTriggerAsk ? { workflowTriggerAsk: params.workflowTriggerAsk } : {}),
     readOnlyPermissionModeConfigOptionId: params.readOnlyPermissionModeConfigOptionId,
     executionRunId: params.executionRunId,
     ...(scope === 'session' && params.attachedRunPermissionMode !== undefined

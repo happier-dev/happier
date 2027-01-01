@@ -4929,7 +4929,9 @@ export function createCodexAppServerRuntime(
       const requestedPermissionMode = trimStringValue(updateRecord?.permissionMode);
       const nextPermissionMode = requestedPermissionMode ?? currentPermissionMode;
       const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(updateRecord?.workspaceWrites);
-      const nextWorkspaceWrites = workspaceWritesUpdate.success ? workspaceWritesUpdate.data : currentWorkspaceWrites;
+      const clearsWorkspaceWrites = Object.hasOwn(update, 'workspaceWrites') && updateRecord?.workspaceWrites === undefined;
+      const nextWorkspaceWrites = clearsWorkspaceWrites ? undefined
+        : workspaceWritesUpdate.success ? workspaceWritesUpdate.data : currentWorkspaceWrites;
       const nextPermissionPolicy = nextPermissionMode
         ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;

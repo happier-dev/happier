@@ -439,6 +439,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   >>>;
   /** A Plan mode that restores its previous mode on approval. Supply a fallback when the saved permission selects Plan itself. */
   planModeEntry?: Readonly<{ modeId: string; restoreFallbackModeId: string }>;
+  /** Native approval mode when workspace writes require asking under Default. */
+  workspaceAskModeId?: string;
   permissionModeArgv?: Readonly<{
     flag: string;
     map: Readonly<Partial<Record<AgentPermissionIntent, string | null>>>;

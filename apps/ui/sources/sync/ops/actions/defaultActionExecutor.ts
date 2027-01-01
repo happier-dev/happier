@@ -684,7 +684,8 @@ import {
   type CreateDefaultRuntimeActionExecutorInput,
 } from './defaultRuntimeActionExecutor';
 import { acknowledgeSessionCrewUpdateV1, hasSessionCrewUpdateSourceV1, readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { applyOwnerPermissionModeWorkspaceWritesV1, ownerPermissionModeReleasesWorkspaceAskV1,
+  readSessionWorkspaceWriteRoleSourceIdV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readAccountSealedSessionStart, readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { projectPickedSessionProviderSecretsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -4727,8 +4728,19 @@ function deferActionPort<T>(create: () => T): () => T {
         publishSessionPermissionModeToMetadata: async (payload) => {
           accountContext.assertCurrent();
           if (hostUpdatedAt !== undefined) return;
+          const presence = editsOwnChoice && context && isPresentUserHostInvocation(context)
+            && !context.agentAuthoredContent && !context.requesterAppSessionAccess;
+          const ownerMetadata = presence && session ? readSessionOwnerMetadataView(session) : null;
+          const roleId = ownerPermissionModeReleasesWorkspaceAskV1(ownerMetadata, permissionMode)
+            ? readSessionWorkspaceWriteRoleSourceIdV1(ownerMetadata) : undefined;
+          const loadedRole = roleId ? {
+            id: roleId, layers: await readUiWorkflowRoleSelection(accountContext, [roleId], context?.signal),
+          } : undefined;
           await sync.publishSessionPermissionModeToMetadata({ ...payload, serverId: serverId ?? scope.serverId,
-            accountLifetime: accountContext.accountLifetime });
+            accountLifetime: accountContext.accountLifetime,
+            ...(presence ? { metadataPostprocess: metadata =>
+              applyOwnerPermissionModeWorkspaceWritesV1(metadata, permissionMode, loadedRole) } : {}),
+          });
         },
       });
       clearSessionDraftCurrentnessLocal({ scope, address, currentness,

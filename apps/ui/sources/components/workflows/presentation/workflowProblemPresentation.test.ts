@@ -63,6 +63,11 @@ describe('workflowProblemPresentation', () => {
         expect(describeWorkflowStepSignInRefusal(withdrawn.errorCode, withdrawn.error)).toContain(poolName);
     });
 
+    it('names the Agent when a trigger cannot start it in Ask', () => {
+        expect(describeWorkflowStepSignInRefusal('acp_permission_intent_unsupported', '“Kiro” · Launch refused'))
+            .toBe('Kiro: session.startFailure.cause.acp_permission_intent_unsupported');
+    });
+
     it.each(['action_forbidden', 'credential_scope_denied'])('shows access denied for a Run now %s refusal', errorCode => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode, error: errorCode });
         const error = new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });

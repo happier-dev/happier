@@ -411,6 +411,7 @@ type StartExecutionRunArgs = Readonly<{
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
     permissionMode: string;
     workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
@@ -1254,6 +1255,7 @@ async function startAdmittedExecutionRunInWorkspace(
         modelSelectionSource: childSelection.modelSelectionSource,
         ...(childSelection.providerConnectedServices ? { providerConnectedServices: childSelection.providerConnectedServices } : {}),
         workspaceWrites: args.params.workspaceWrites,
+        workflowTriggerAsk: args.params.workflowTriggerAsk,
         ...(args.params.causalPermissionAuthority
           ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
           : {}),

@@ -104,10 +104,11 @@ export type WorkflowStepAdmissionWitness =
 
 /** Approval replay can expose the stored Automation admission without carrying dispatch authority. */
 export type WorkflowApprovalReplayAdmission = Readonly<{
-  kind: 'approval_replay_automation';
+  kind: 'approval_replay';
   runId: string;
   actionRequestId: string;
-  caller: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  caller?: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  workflowTriggerAsk?: true;
   admission: Pick<WorkflowActionAdmission, 'run' | 'accepted'>;
 }>;
 
@@ -120,7 +121,9 @@ export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext
   witness: WorkflowStepAdmissionWitnessSource,
   canvasDiscussion?: WorkflowActionWitnesses['canvasDiscussion'],
 ): T {
-  return { ...context, [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
+  const replayAsks = typeof witness !== 'function' && witness.kind === 'approval_replay' && witness.actionRequestId === context.actionRequestId && witness.workflowTriggerAsk;
+  return { ...context, ...(replayAsks ? { workflowTriggerAsk: true as const } : {}),
+    [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
 }
 
 export function readWorkflowStepAdmissionWitness(
@@ -142,13 +145,15 @@ export function projectAutomationInvocationCaller(caller: ActionExecutorContext[
 }
 
 export function projectWorkflowApprovalReplayAdmission(
-  admission: WorkflowActionAdmission, actionRequestId: string,
-): WorkflowApprovalReplayAdmission | undefined {
+  admission: WorkflowActionAdmission, actionRequestId: string, workflowTriggerAsk: boolean,
+): WorkflowApprovalReplayAdmission {
   const { run, accepted } = admission;
   const { origin } = run;
-  if (origin.kind !== 'automation' || !origin.cause) return undefined;
-  const caller = { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause };
-  return { kind: 'approval_replay_automation', runId: run.id, actionRequestId, caller, admission: { run, accepted } };
+  const caller = origin.kind === 'automation' && origin.cause
+    ? { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause }
+    : undefined;
+  return { kind: 'approval_replay', runId: run.id, actionRequestId, caller,
+    ...(workflowTriggerAsk ? { workflowTriggerAsk: true } : {}), admission: { run, accepted } };
 }
 
 function readWorkflowPluginTriggerEvent(run: WorkflowRunSummaryV1) {
@@ -164,7 +169,7 @@ export function projectWorkflowTriggerEventInvocationBinding(
 ): Pick<PluginInvocationContext, 'readAcceptedWorkflowTriggerEventValue'> {
   if (caller?.kind !== 'automationRun') return {};
   const witness = readWorkflowStepAdmissionWitness(context);
-  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay_automation') || witness.runId !== caller.runId
+  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay') || witness.runId !== caller.runId
     || witness.actionRequestId !== context?.actionRequestId) return {};
   const trigger = readWorkflowPluginTriggerEvent(witness.admission.run);
   if (!trigger || trigger.automationId !== caller.automationId) return {};

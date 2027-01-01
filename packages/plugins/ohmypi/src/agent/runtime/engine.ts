@@ -20,7 +20,7 @@ export {
   ohMyPiExternalSessionsContribution,
 } from '../surfaces/sessions/external/contribution.js';
 
-const OH_MY_PI_ACP_RUNTIME_DEFINITION = Object.freeze({
+export const OH_MY_PI_ACP_RUNTIME_DEFINITION = Object.freeze({
   acceptsVerifiedImageInput: true,
   modelConfigOptionId: 'model',
   permissions: { projectElicitationPlanReview: projectOhMyPiElicitationPlanReview },

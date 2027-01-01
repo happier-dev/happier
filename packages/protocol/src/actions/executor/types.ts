@@ -1723,6 +1723,8 @@ export type ActionExecutorContext = Readonly<{
   /** Accepted Run checkout used when a fresh Workflow Session has no authored Project selection. */
   workflowSessionProjectWorkspace?: Pick<import('../../workflows/workflowWorkspaceV1.js').WorkflowWorkspaceDescriptorV1,
     'machineId' | 'checkoutRootPath' | 'workspaceRefId'>;
+  /** Host-private Ask choice of the accepted trigger, independent of the leaf's selected profile. */
+  workflowTriggerAsk?: true;
   /** Source of the explicit profile frozen on a Workflow leaf. */
   workflowApprovalProfileSource?: import('../approvalProfileIdV1.js').WorkflowApprovalProfileSourceV1;
   /** Creation provenance of the inherited profile; private host context, never authored Action input. */
@@ -1922,6 +1924,7 @@ type ExecutionRunActionOptions = Readonly<{
   executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
   agentStartContext?: AgentStartContextV1;
   workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   sessionAgentSpawnPolicyV1?: unknown;
   signal?: AbortSignal;
 }>;
@@ -3016,7 +3019,7 @@ export type ActionExecutorDeps = Readonly<{
       attachedReviewRoleId?: string;
     }>) => Promise<(AgentStartContextV1 & Readonly<{
       /** Approval replay only: facts of the accepted Workflow step the Ask doesn't record. */
-      acceptedStep?: Pick<ActionExecutorContext, 'actionCaller' | 'approvalProfileTeamOrGroupDerived' | 'reviewVerification'>;
+      acceptedStep?: Pick<ActionExecutorContext, 'actionCaller' | 'approvalProfileTeamOrGroupDerived' | 'reviewVerification' | 'workflowTriggerAsk'>;
     }>) | AgentStartContextRefusalV1 | null>;
   /**
    * What the reviewed Session runs on now, for a person's or a Workflow's Review start with a reviewer that names no

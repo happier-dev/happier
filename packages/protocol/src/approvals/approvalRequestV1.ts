@@ -339,6 +339,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   /** The admitted Workflow profile was the reason this Action asked. The Run retains its typed cause. */
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
+  /** The admitted Workflow trigger's Ask, retained across a plugin caller's approval. */
+  workflowTriggerAsk: z.optional(z.literal(true)),
   /** No longer written or read. Requests stored while outside events were restricted by default still hold it. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Host-admitted native Workflow leaf depth, retained through its approval: of the started work, or of the turn a message starts. */

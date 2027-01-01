@@ -1,3 +1,4 @@
+import { assertNonEscalatingPermissionMode } from '../../actions/permissionPrivilege.js';
 import type { RoleArtifactV1, RoleEngineV1 } from './roleArtifactV1.js';
 import type { RoleInstructionsV1 } from './roleInstructionsV1.js';
 import type { PluginRoleContributionV1, RoleInstructionsOverrideV1, RoleOverrideV1, WorkflowRoleV1, ResolvedRoleV1, ResolvedRolesSnapshotV1 } from './rolesV1.js';
@@ -75,6 +76,30 @@ export function readSessionWorkspaceWritesPolicyV1(
   if (authored === undefined || authored === 'allow') return workspaceWrites;
   const parsed = RoleWorkspaceWritesV1Schema.safeParse(authored);
   return resolveWorkspaceWritesV1(parsed.success ? parsed.data : 'deny', workspaceWrites);
+}
+
+/** The owner's immediate mode choice can replace the Session limit, subject to the current Role. */
+export function ownerPermissionModeReleasesWorkspaceAskV1(metadata: unknown, mode: string): boolean {
+  if (!metadata || typeof metadata !== 'object' || Reflect.get(metadata, 'workspaceWrites') !== 'ask') return false;
+  const decision = assertNonEscalatingPermissionMode({ callerMode: 'default', requestedMode: mode });
+  return !decision.ok && decision.reason === 'permission_escalation_denied';
+}
+
+export function applyOwnerPermissionModeWorkspaceWritesV1<T extends object>(
+  metadata: T,
+  mode: string,
+  loadedRole?: Readonly<{ id: string; layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> }>,
+): T {
+  if (!ownerPermissionModeReleasesWorkspaceAskV1(metadata, mode)) return metadata;
+  const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
+  if (roleId && loadedRole?.id !== roleId) return metadata;
+  const withoutSessionLimit = { ...metadata };
+  Reflect.deleteProperty(withoutSessionLimit, 'workspaceWrites');
+  const rolePolicy = readSessionWorkspaceWritesPolicyV1(withoutSessionLimit, loadedRole?.layers);
+  if (rolePolicy === null) return metadata;
+  return rolePolicy === 'ask' || rolePolicy === 'deny'
+    ? { ...withoutSessionLimit, workspaceWrites: rolePolicy }
+    : withoutSessionLimit;
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */

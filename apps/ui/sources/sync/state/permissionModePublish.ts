@@ -6,6 +6,7 @@ export async function publishPermissionModeToMetadata(params: {
     sessionId: string;
     permissionMode: PermissionMode;
     permissionModeUpdatedAt: number;
+    metadataPostprocess?: (metadata: Metadata) => Metadata;
     updateSessionMetadataWithRetry: (sessionId: string, updater: (metadata: Metadata) => Metadata) => Promise<void>;
 }): Promise<void> {
     const { sessionId, permissionMode, permissionModeUpdatedAt, updateSessionMetadataWithRetry } = params;
@@ -15,6 +16,7 @@ export async function publishPermissionModeToMetadata(params: {
         fieldId: 'intent.permissionMode',
         value: { v: 1, permissionMode, updatedAt: permissionModeUpdatedAt },
         reason: 'ui-permission-mode',
+        metadataPostprocess: params.metadataPostprocess,
         updateSessionMetadataWithRetry,
     });
 }

@@ -1235,6 +1235,40 @@ describe('native Codex attachment preparation', () => {
       models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
+  it.each(['default', 'safe-yolo'] as const)('asks with %s until the owner removes the workspace limit', async permissionMode => {
+    await withFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watch = session.watch(event => events.push(event));
+      const send = async (id: string) => {
+        await expect(session.send({
+          inputIds: [id], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: id },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        return requests.findLast(({ method }) => method === 'turn/start')?.params;
+      };
+      try {
+        expect(await send('before')).toMatchObject({
+          approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly' },
+        });
+        emitNotification('turn/completed', { threadId: 'fresh-thread',
+          turn: { id: 'provider-turn-1', status: 'completed' } });
+        await vi.waitFor(() => expect(events).toContainEqual(
+          expect.objectContaining({ kind: 'turn-complete', turnId: 'before' }),
+        ));
+        const unchanged = { value: null, updatedAtMs: 0 };
+        await expect(session.updateConfiguration?.({
+          mode: unchanged, model: unchanged, permissionIntent: { value: 'yolo', updatedAtMs: 2 }, options: {},
+        })).resolves.toMatchObject({ status: 'applied' });
+        expect(await send('after')).toMatchObject({
+          approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+        });
+      } finally {
+        watch.dispose();
+        await session.dispose();
+      }
+    }, { permissionMode, configuration: { workspaceWrites: 'ask', options: {} } });
+  });
+
   it('reports retained Full permissions for a native Plan turn after choosing Read only', async () => {
     await withFixture(async ({ openConfiguredSession, requests }) => {
       const session = await openConfiguredSession();

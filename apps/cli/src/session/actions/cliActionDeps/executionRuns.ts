@@ -180,7 +180,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   const requiresDirectExecutionRunTransport = (opts?: ExecutionRunActionTransportOptions) =>
     opts?.workDepth !== undefined || opts?.startedCrewRow !== undefined
-      || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
+      || opts?.workspaceWrites !== undefined || opts?.workflowTriggerAsk || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
       || opts?.runtimeAccountContext?.actionRequestAttributionV1 !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
@@ -237,6 +237,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.effectiveCallerPermissionMode !== undefined
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
+      ...(opts?.workflowTriggerAsk ? { workflowTriggerAsk: opts.workflowTriggerAsk } : {}),
       // What the caller inherited, so the receiver can still tell a different choice in the request.
       ...(opts?.approvalProfileId === undefined ? {} : { approvalProfileId: opts.approvalProfileId }),
       ...((opts?.runtimeAccountContext ?? opts)?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),

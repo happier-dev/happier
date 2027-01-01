@@ -408,6 +408,7 @@ export async function startExecutionRunWithSelectionV1(
   const workspaceWrites = resolveWorkspaceWritesV1(admitted.workspaceWrites, opts?.workspaceWrites,
     context.agentStartWorkspaceWrites, context.workspaceWrites, current?.callerLimits?.workspaceWrites);
   return deps.executionRunStart(sessionId, startRequest, { ...opts, ...starter,
+    ...(context.workflowTriggerAsk ? { workflowTriggerAsk: context.workflowTriggerAsk } : {}),
     ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
     ...(context.reviewVerification ? { reviewVerification: context.reviewVerification } : {}),
     ...(current ? { agentStartContext: current } : {}),
@@ -573,6 +574,7 @@ export function buildExecutionRunCallOptions(
     ...(actionContext?.callerInputConstraints ? { callerInputConstraints: actionContext.callerInputConstraints } : {}),
     ...(typeof actionContext?.callerPermissionMode === 'string' ? { effectiveCallerPermissionMode: actionContext.callerPermissionMode } : {}),
     ...(actionContext?.workspaceWrites ? { workspaceWrites: actionContext.workspaceWrites } : {}),
+    ...(actionContext?.workflowTriggerAsk ? { workflowTriggerAsk: actionContext.workflowTriggerAsk } : {}),
     ...(actionContext?.approvalProfileId !== undefined ? { approvalProfileId: actionContext.approvalProfileId } : {}),
     ...(actionContext?.approvalProfileTeamOrGroupDerived !== undefined
       ? { approvalProfileTeamOrGroupDerived: actionContext.approvalProfileTeamOrGroupDerived } : {}),

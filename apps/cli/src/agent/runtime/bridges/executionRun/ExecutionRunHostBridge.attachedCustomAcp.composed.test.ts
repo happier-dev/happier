@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
@@ -523,6 +524,100 @@ it.each(['fresh', 'continued'] as const)('hands an Agent the refusal of a tool o
                 events: Array.from({ length: turns }, () => ({ turn: 1, outcome: { outcome: 'selected', optionId: 'reject' } })),
                 status: 'succeeded', error: undefined,
             });
+        },
+    });
+});
+
+it.each([
+    { name: 'Delegate under Ask', asks: true, review: false, unavailable: true },
+    { name: 'Delegate without Ask', asks: false, review: false, unavailable: false },
+    { name: 'read-only Review under Ask without a mapping', asks: true, review: true, unavailable: true },
+    { name: 'read-only Review without Ask or a mapping', asks: false, review: true, unavailable: false },
+    { name: 'read-only Review under Ask with read-only offered', asks: true, review: true, unavailable: false, mode: 'observe' },
+    { name: 'read-only Review under Ask with asking offered', asks: true, review: true, unavailable: false, mode: 'confirm' },
+    { name: 'read-only Review under Ask with a declared but unoffered mode', asks: true, review: true, unavailable: true, mode: 'observe' },
+])('opens an admitted Run: $name', { timeout: 75_000 }, async ({ asks, review, unavailable, mode }) => {
+    const offered = unavailable ? undefined : mode;
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true,
+        parentMetadata: { permissionMode: 'default', permissionModeUpdatedAt: 1 },
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'no-ask-run.mjs', source: `
+                import { writeFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                const sessionId = 'no-ask-run';
+                let currentModeId = 'write';
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const { id, method } = JSON.parse(line);
+                    if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [] } });
+                    else if (method === 'session/new') {
+                        writeFileSync(${JSON.stringify(join(directory, 'native-run-opened'))}, sessionId);
+                        const availableModes = ['write', ...${JSON.stringify(offered ? [offered] : [])}]
+                            .map(modeId => ({ id: modeId, name: modeId }));
+                        send({ id, result: { sessionId, modes: { currentModeId, availableModes } } });
+                    } else if (method === 'session/set_mode') {
+                        currentModeId = JSON.parse(line).params.modeId;
+                        send({ id, result: {} });
+                    } else if (method === 'session/prompt') {
+                        writeFileSync(${JSON.stringify(join(directory, 'native-run-prompt-mode'))}, currentModeId);
+                        send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk',
+                            content: { type: 'text', text: ${JSON.stringify(JSON.stringify(review ? { summary: 'done', findings: [] } : { summary: 'done', deliverables: [] }))} } } } });
+                        send({ id, result: { stopReason: 'end_turn' } });
+                    } else if (id != null) send({ id, result: {} });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'no-ask', name: 'no-ask', title: 'No Ask',
+                launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                runtime: { permissionModeMapping: mode === 'observe' ? { 'read-only': mode }
+                    : mode === 'confirm' ? { default: mode } : {} },
+                capabilities: { supportsLoadSession: false, supportsModes: 'yes', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            }] });
+        },
+        run: async fixture => {
+            const sessionId = fixture.session.sessionId;
+            const { actions, bridge } = admittedRunActions(fixture);
+            const backendTarget = { kind: 'configuredAcpBackend', backendId: 'no-ask' } as const;
+            const start = { sessionId, backendTarget, instructions: 'Read the release notes',
+                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                modelSelection: null, connectedServices: null } as const;
+            let runId: string;
+            if (review) {
+                // An admitted Reviewer Role allows native workspace access so the trigger
+                // policy is the constraint the ACP opening must apply.
+                const reviewer = resolveRoleSelectionV1({
+                    roleId: 'reviewer', defaultEngine: { agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:no-ask' },
+                    runOverrides: [{ roleId: 'reviewer', workspaceWrites: 'allow' }],
+                });
+                if (!reviewer.ok) throw new Error(JSON.stringify(reviewer.refusal));
+                ({ runId } = await bridge.start({ ...start, intent: 'review', permissionMode: 'read_only',
+                    roleId: 'reviewer', resolvedRole: reviewer.selection, workspaceWrites: asks ? 'ask' : 'allow',
+                    ...(asks ? { workflowTriggerAsk: true } : {}) }));
+            } else {
+                const started = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                    ...start, intent: 'delegate', permissionMode: 'default',
+                }, { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId,
+                    ...(asks ? { workflowTriggerAsk: true } : {}) });
+                if (!started.ok) throw new Error(JSON.stringify(started));
+                ({ runId } = ExecutionRunStartResponseSchema.parse(started.result));
+            }
+            await bridge.waitForTerminal(runId);
+            const run = bridge.getPublic(runId);
+            const observed = await readFile(join(fixture.directory, 'native-run-opened'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+                if (error.code === 'ENOENT') return null;
+                throw error;
+            });
+            if (review) expect(run?.permissionMode).toBe('read_only');
+            expect({ status: run?.status, observed, error: run?.error?.code }).toEqual(unavailable
+                ? { status: 'failed', observed: mode ? 'no-ask-run' : null, error: 'acp_permission_intent_unsupported' }
+                : { status: 'succeeded', observed: 'no-ask-run', error: undefined });
+            if (unavailable) {
+                await expect(readFile(join(fixture.directory, 'native-run-prompt-mode'))).rejects.toMatchObject({ code: 'ENOENT' });
+            } else {
+                await expect(readFile(join(fixture.directory, 'native-run-prompt-mode'), 'utf8')).resolves.toBe(offered ?? 'write');
+            }
         },
     });
 });

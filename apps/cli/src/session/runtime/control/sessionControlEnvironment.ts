@@ -33,6 +33,8 @@ export const HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY =
 /** Set when a start left out a key of the person's own for the sign-in picked: only that it did, never the key. */
 export const SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY = 'HAPPIER_SESSION_START_LEFT_SIGN_IN_OUT';
 
+export const SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY = 'HAPPIER_SESSION_WORKFLOW_TRIGGER_ASK';
+
 /**
  * Exact environment keys whose values are owned by Happier's session-launch
  * pipeline. Profile, provider, and plugin overlays must never write or unset
@@ -55,6 +57,7 @@ export const SYSTEM_SESSION_CONTROL_ENV_KEYS = Object.freeze([
   'HAPPIER_SESSION_TOOL_POLICY_JSON',
   'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
   'HAPPIER_SESSION_NATIVE_SANDBOX',
+  SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY,
   'HAPPIER_SESSION_INITIAL_IDENTITY_JSON',
   'HAPPIER_SESSION_INITIAL_MEMORY_ENABLED',
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,

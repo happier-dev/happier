@@ -1,3 +1,4 @@
+import { SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
@@ -301,6 +302,10 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         extraEnvForChild[HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY] =
             serializeInitialGoalForEnv(input.options.initialGoal);
     }
+    delete extraEnvForChild[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY];
+    if (input.options.workflowTriggerAsk) {
+        extraEnvForChild[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY] = '1';
+    }
     delete extraEnvForChild[HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY];
     if (input.options.persistedTakeoverAdmission) {
         extraEnvForChild[HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY] =
@@ -315,6 +320,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             ...(spawnEnvironment.providerEnvKeys ?? []),
             ...(input.transientProfileEnvironmentNames ?? []),
             HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
+            SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY,
             HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY,
             'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',
             'HAPPIER_SESSION_REQUESTER_SESSION_ID',

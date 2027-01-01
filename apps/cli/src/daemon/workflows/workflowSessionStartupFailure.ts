@@ -61,8 +61,9 @@ function workflowSessionStartupRefusalError(
   const runtimeIssueV1 = projectSessionRuntimeIssueMetadataV1({ v: 1, scope: 'primary_session', status: 'failed',
     code, source: failureCause.failureReason === 'usage_limit' ? 'usage_limit' : 'unknown', occurredAt, failureCause,
     ...('agentId' in refusal && refusal.agentId ? { agentId: refusal.agentId } : {}) });
-  const message = launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
-    ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : code;
+  const message = launch?.code === 'acp_permission_intent_unsupported' ? launch.message
+    : launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
+      ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : code;
   const details = provider?.missingPresetSecret
     ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
   return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssueV1, actionFailureCause);

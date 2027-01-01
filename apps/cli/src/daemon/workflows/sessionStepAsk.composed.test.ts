@@ -48,12 +48,13 @@ type Case = Readonly<{
   roleInstructions?: () => string | undefined;
   /** A person pressed start, with the same choice to be asked. */
   startedByPerson?: boolean;
+  runNow?: 'person' | 'agent' | 'automationOwner';
   asSuite?: boolean;
 }>;
 
 /** A Run a trigger started, whose one step writes into a Session the person already had. */
 async function startedByTrigger({ mode, conversation = 'existing_session', profileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
-  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson, asSuite, homeOrigin, withAttachment = true }: Case) {
+  source = 'trigger', stepProfileId, permissionMode, opener, createdBy, roleInstructions, startedByPerson, runNow, asSuite, homeOrigin, withAttachment = true }: Case) {
   const settings = ActionsSettingsV1Schema.parse({ v: 1 });
   const toSession = conversation === 'existing_session'
     ? { kind: 'existing_session' as const, sessionId: 'session-1', machineId: 'machine-1' } : { kind: 'origin_session' as const };
@@ -76,8 +77,11 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
     machineId: 'machine-1', executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
     origin: { kind: 'direct', ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}),
       // Production names the Account whose trigger started the Run.
-      authenticatedStarterV1: { requestRef: 'run-1', requester: { serverId: 'srv_home', accountId: 'account-1' } },
-      actionPolicy: { authority: 'account_automation', approvalProfileId: profileId,
+      ...(runNow === 'agent' ? { actionRequestAttributionV1: {
+        requestRef: 'agent-turn', requester: { serverId: 'srv_home', accountId: 'account-1' },
+        persona: { serverId: 'srv_home', sessionId: 'agent-session' }, origin: null,
+      } } : { authenticatedStarterV1: { requestRef: 'run-1', requester: { serverId: 'srv_home', accountId: 'account-1' } } }),
+      actionPolicy: { authority: 'account_automation', approvalProfileId: profileId, ...(runNow === 'person' || runNow === 'agent' ? { surface: 'cli' as const } : {}),
         approvalProfileSource: source } },
     authorization: { principal: { kind: 'host' } } },
   admission: { kind: 'user' }, effects: {
@@ -192,7 +196,8 @@ async function startedByTrigger({ mode, conversation = 'existing_session', profi
       } });
   };
   const run = (signal: AbortSignal) => createCoordinator().run({ ...accepted.snapshot, runId, signal,
-    ...(startedByPerson ? {} : { automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', occurredAt: 1, occurrenceKey: 'A'.repeat(43) }) }),
+    ...(runNow ? { automationCause: AutomationRunCauseSchema.parse({ kind: 'manual', invokedAt: 1 }) }
+      : startedByPerson ? {} : { automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', occurredAt: 1, occurrenceKey: 'A'.repeat(43) }) }),
     ...(conversation === 'origin_session' ? { originSessionId: 'session-1' } : {}) });
   const durableRows = () => (durable?.rows() ?? []).map(({ index, contentEnvelope, destinationEnvelopes }) => {
     const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = index;
@@ -262,6 +267,20 @@ describe('a step that writes strangers’ text into a Session that runs changes 
     await world.decide('approve');
     expect(await running).toMatchObject({ state: 'succeeded' });
     expect(world.questions()).toBe(1); expect(world.sent).toHaveLength(1);
+  });
+
+  it.each(['agent', 'person', 'automationOwner'] as const)('uses the admitted Run now origin for the Session question (%s)', async runNow => {
+    const world = await startedByTrigger({ mode: 'yolo', runNow });
+    const running = world.run(new AbortController().signal);
+    if (runNow !== 'person') {
+      await Promise.race([world.waits(), running.then(result => {
+        throw new Error(`Run now ended without a question: ${JSON.stringify({ result, sent: world.sent })}`);
+      })]);
+      expect(world.stored()?.status).toBe('open');
+      await world.decide('approve');
+    }
+    await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    if (runNow === 'person') expect(world.stored()).toBeUndefined();
   });
 
   it('asks for each text, also after an earlier step was allowed', async () => {

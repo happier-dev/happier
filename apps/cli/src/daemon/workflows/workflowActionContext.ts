@@ -29,6 +29,7 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
+import { workflowTriggerRequiresAsk } from './sessionStepAsk';
 
 /** Says which of the starting Run's limits a step works under, so a missing tool is no riddle. */
 export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcceptedAuthorizationV1, 'callerLimits'>): string | undefined {
@@ -150,6 +151,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
     } : {}),
     ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
     ...(approvalProfileSource ? { workflowApprovalProfileSource: approvalProfileSource } : {}),
+    ...(workflowTriggerRequiresAsk(origin, execution.automationCause)
+      ? { workflowTriggerAsk: true as const } : {}),
     ...(approvalProfileId === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
     ...(approvalProfileChange ? { approvalProfileChange: true } : {}),
     ...(shownAtStart ? { workflowStartReviewedApprovalProfile: true as const } : {}),
@@ -209,7 +212,7 @@ export function projectWorkflowSessionStartApprovalDefaults(input: Readonly<{
 export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
-  | 'workflowApprovalProfileSource'
+  | 'workflowApprovalProfileSource' | 'workflowTriggerAsk'
   | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'
   | 'sessionAttentionProjectId' | 'agentStartContext' | 'reviewVerification' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
@@ -326,6 +329,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
       actionRequestAttributionV1: policy.actionRequestAttributionV1,
       approvalProfileId: policy.approvalProfileId,
       workflowApprovalProfileSource: policy.workflowApprovalProfileSource,
+      workflowTriggerAsk: policy.workflowTriggerAsk,
       approvalProfileTeamOrGroupDerived: policy.approvalProfileTeamOrGroupDerived,
       approvalProfileChange: policy.approvalProfileChange,
       callerPermissionMode: policy.callerPermissionMode,
@@ -498,6 +502,7 @@ export function createWorkflowActionReplayStartContextReader(
     if (!admission) return null;
     const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay', resolveContext });
     return policy?.agentStartContext ? { ...policy.agentStartContext, acceptedStep: {
+      workflowTriggerAsk: policy.workflowTriggerAsk,
       ...(policy.actionCaller ? { actionCaller: policy.actionCaller } : {}),
       ...(policy.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
       ...(policy.reviewVerification ? { reviewVerification: policy.reviewVerification } : {}),

@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { workflowTriggerRequiresAsk } from './sessionStepAsk';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readWorkflowStartReviewedProfiles } from '@happier-dev/protocol/actions/executor/workflowRunApproval';
 import { resolveWorkflowRunAdmittedLeafV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -142,6 +143,7 @@ export async function readWorkflowSessionStartAdmission(input: Readonly<{
       approvalProfileChange: startup.approvalProfileChange,
       workflowStartReviewedApprovalProfile: startup.workflowStartReviewedApprovalProfile,
       workflowApprovalProfileSource: startup.workflowApprovalProfileSource,
+      workflowTriggerAsk: workflowTriggerRequiresAsk(accepted.origin, automation?.cause) ? true : undefined,
       workflowSessionInput: startup.workflowSessionInput,
       workflowAutomationCause: startup.workflowAutomationCause,
       sessionAttentionProjectId: startup.sessionAttentionProjectId,

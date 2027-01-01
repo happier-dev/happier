@@ -624,12 +624,55 @@ describe('workflow detached Execution Run step executor', () => {
     expect(sentPrompts).toHaveLength(1);
   });
 
-  it.each([undefined, null] as const)('asks before a new detached agent when its trigger asks first (explicit profile %s)', async approvalProfileId => {
+  it('passes trigger Ask to the native start of a detached Agent', async () => {
     let localInputId = '';
     let approval: ApprovalRequestV2 | undefined;
-    const profiles: (string | null | undefined)[] = [];
+    const actionExecutor = createActionExecutor({
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'trigger-acp-start' }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request, context) => {
+        if (context?.workflowTriggerAsk) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'acp_permission_intent_unsupported',
+            error: 'The Agent has no asking mode' });
+        }
+        localInputId = String(request.localInputId);
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0, buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'account-1' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+    });
+    const run = (actionAsks?: true) => execute(baseParams({
+      origin: { kind: 'direct', ...(actionAsks ? { triggerAsks: true, actionPolicy: { authority: 'account_automation',
+        approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' },
+        authenticatedStarterV1: { requestRef: 'trigger-acp', requester: { serverId: 'home', accountId: 'account-1' } },
+      } : {}) },
+      execution: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test', localId: 'acp' } },
+        permissionMode: 'default', conversation: { kind: 'fresh' },
+      },
+    }));
+    await expect(run(true)).resolves.toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
+    await actionExecutor.execute('approval.request.decide', { artifactId: 'trigger-acp-start', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'account-1' });
+    expect(approval).toMatchObject({ execution: { ok: false, errorCode: 'acp_permission_intent_unsupported' } });
+    await expect(run()).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
+  });
+
+  it.each([
+    { approvalProfileId: undefined, ownMode: 'plan', keptMode: 'plan' },
+    { approvalProfileId: null, ownMode: 'build', keptMode: undefined },
+  ] as const)('asks before a new detached agent and keeps only its Plan mode ($ownMode)', async ({ approvalProfileId, ownMode, keptMode }) => {
+    let localInputId = '';
+    let approval: ApprovalRequestV2 | undefined;
+    const launches: { profile?: string | null; permission?: string; workspaceWrites?: string; ownMode?: string }[] = [];
     const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request) => {
-      profiles.push(request.approvalProfileId);
+      launches.push({ profile: request.approvalProfileId, permission: request.permissionMode, workspaceWrites: request.workspaceWrites, ownMode: request.acpSessionModeId });
       localInputId = String(request.localInputId);
       return { runId: 'native', callId: 'call', sidechainId: 'side' };
     };
@@ -649,21 +692,18 @@ describe('workflow detached Execution Run step executor', () => {
       origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:external_restricted',
         approvalProfileSource: 'trigger' },
         authenticatedStarterV1: { requestRef: 'outside-request', requester: { serverId: 'home', accountId: 'account-1' } } },
-      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } },
+      authorization: { ...baseParams().authorization, admittedPermissionCeiling: 'yolo' },
+      execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        permissionMode: 'yolo', acpSessionModeId: ownMode, approvalProfileId, conversation: { kind: 'fresh' } },
     }));
-    if (approvalProfileId === null) {
-      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
-      expect(profiles).toEqual([null]);
-      return;
-    }
     // It asks a person before it starts an Agent, then starts it under the same profile.
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
     expect(approval).toMatchObject({ status: 'open', actionId: 'execution.run.start' });
-    expect(profiles).toEqual([]);
+    expect(launches).toEqual([]);
     expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'outside-start', decision: 'approve' },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
         actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
-    expect(profiles).toEqual(['builtin:external_restricted']);
+    expect(launches).toEqual([{ profile: 'builtin:external_restricted', permission: 'default', workspaceWrites: 'ask', ownMode: keptMode }]);
   });
 
   it.each([

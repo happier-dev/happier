@@ -1250,6 +1250,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         workspaceWrites: resolveWorkspaceWritesV1(
           restrictedStart?.agentStartAdmission.workspaceWrites, parsed.data.workspaceWrites, actionOptions?.workspaceWrites,
         ),
+        workflowTriggerAsk: actionOptions?.workflowTriggerAsk ?? caller?.workflowTriggerAsk,
         workDepth: restrictedStart?.agentStartAdmission.workDepth ?? actionOptions?.workDepth ?? 0,
         // The outer Action/RPC scope is authoritative; a passthrough field in
         // the nested start request must not select a second scope.

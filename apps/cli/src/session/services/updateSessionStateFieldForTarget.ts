@@ -97,6 +97,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   expectedValue?: SessionStateFieldValue<F> | null;
   currentness?: SessionMetadataMutationCurrentness;
   checkMetadata?: (metadata: unknown) => void;
+  metadataPostprocess?: (metadata: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }>): Promise<UpdateSessionMetadataForTargetResult> {
   assertSessionMetadataMutationCurrentness(params.currentness);
   let targetResult: UpdateSessionMetadataForTargetResult | null = null;
@@ -122,7 +123,8 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
             ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
             updater: (metadata, context) => {
               params.checkMetadata?.(metadata);
-              return updater(metadata, context?.metadataRevision);
+              const updated = updater(metadata, context?.metadataRevision);
+              return params.metadataPostprocess ? params.metadataPostprocess(updated) : updated;
             },
             currentness: params.currentness,
             botPausedAt: params.botPausedAt,

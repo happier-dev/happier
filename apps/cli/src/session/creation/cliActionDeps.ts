@@ -17,6 +17,7 @@ import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/action
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { applyMachineSetupBeforeAgent } from '@/machines/setup/applyMachineSetupBeforeAgent';
+import { resolveWorkflowAskSessionConfiguration } from '@/daemon/workflows/sessionStepAsk';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -1253,6 +1254,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return { type: 'error', code: 'invalid_input', retryable: false };
       }
       const spawnTerminal = projectSessionAuthoringTerminalForSpawn(normalizedTerminal?.data);
+      const triggerAsk = context?.workflowTriggerAsk === true && !context.approvedActionReplay
+        ? resolveWorkflowAskSessionConfiguration(resolvedAgentTarget, agentModeId, permissionMode, configurationSnapshot) : undefined;
+      if (triggerAsk) configurationSnapshot = triggerAsk.configuration;
       const normalizedConfigurationOverrides = configurationSnapshot
         ? buildAcpConfigOptionOverridesV1({
             updatedAt: Math.max(
@@ -1276,9 +1280,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // follows its own cloud policy only for a Default that the start names.
       const startsCloudOnDefault = runtimeDescriptorV1?.agent.source === 'cloud'
         && defaultsContext !== null && defaultsContext.source !== 'none' && !defaults.unavailableDefaults;
-      const resolvedPermissionMode = permissionMode
+      const resolvedPermissionMode = triggerAsk?.permissionMode ?? permissionMode
         ?? (callerInputConstraints?.permissionModes || startsCloudOnDefault ? 'default' as const : undefined);
-      const resolvedAgentModeId = agentModeId
+      const resolvedAgentModeId = triggerAsk ? triggerAsk.agentModeId : agentModeId
         ?? configurationSnapshot?.mode.value
         ?? undefined;
       const startupInstructionsMarker = agentSessionStartupInstructionsV1
@@ -1748,6 +1752,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(sessionAllowedTools !== undefined ? { allowedTools: sessionAllowedTools } : {}),
           ...(sessionUnlistedTools !== undefined ? { unlistedTools: sessionUnlistedTools } : {}),
           ...(configurationSnapshot?.workspaceWrites !== undefined ? { workspaceWrites: configurationSnapshot.workspaceWrites } : {}),
+          ...(context?.workflowTriggerAsk ? { workflowTriggerAsk: context.workflowTriggerAsk } : {}),
           ...(defaults.nativeSandbox !== undefined ? { nativeSandbox: defaults.nativeSandbox } : {}),
           ...(resolvedAgentModeId ? { agentModeId: resolvedAgentModeId } : {}),
           ...(normalizedConfigurationOverrides

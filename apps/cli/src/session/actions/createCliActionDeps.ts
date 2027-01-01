@@ -1498,7 +1498,17 @@ export function createCliActionDeps(params: CliActionDepsParams,
           && isMachineReachableV1({ machine, nowMs: Date.now() }) })) };
     },
   });
-  const { sessionPermissionModeSet, ...permissionActionDeps } = createCliPermissionActionDeps(params, { callSessionActionRpc, readSessionActionRpcOrigin, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
+  const readWorkspaceWriteRoleLayers = async (roleId: string, signal?: AbortSignal) => {
+    const [roleSourceInventory, overrides] = await Promise.all([
+      readRoleSources(signal, { roleIds: [roleId] }),
+      readReadyAccountRoleOverrides(signal),
+    ]);
+    return overrides.status === 'ready' ? { roleSourceInventory, settingsOverrides: overrides.overrides } : null;
+  };
+  const { sessionPermissionModeSet, ...permissionActionDeps } = createCliPermissionActionDeps(params, {
+    callSessionActionRpc, readSessionActionRpcOrigin, resolveServerRequestHeaders, resolveTransportForSession,
+    resumeInactiveSessionTransport, withProjectHome, readWorkspaceWriteRoleLayers,
+  });
   const readAdmittedProjectRows = createCliAdmittedProjectRowsReader({ widgetHomeId, admitProjectRows, withProjectHome });
   const readRepositoryWorkspaceMachine = async (
     workspace: Parameters<typeof resolveAdmittedRepositoryWorkspace>[0]['workspace'], context: ActionExecutorContext, actionId: string,
@@ -3219,16 +3229,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const metadata = readTransportSessionOwnerMetadata(session, context);
       if (!metadata) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
       const roleId = readSessionWorkspaceWriteRoleSourceIdV1(metadata);
-      const roleSelection = roleId ? await Promise.all([
-        readRoleSources(context.signal, { roleIds: [roleId] }),
-        readReadyAccountRoleOverrides(context.signal),
-      ]) : undefined;
-      const overrides = roleSelection?.[1];
-      if (overrides && overrides.status !== 'ready') {
+      const layers = roleId ? await readWorkspaceWriteRoleLayers(roleId, context.signal) : undefined;
+      if (layers === null) {
         return { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable', effectAttempted: false };
       }
-      return { ok: true, result: readSessionWorkspaceWritesV1(metadata, roleSelection
-        ? { roleSourceInventory: roleSelection[0], settingsOverrides: overrides?.overrides } : undefined) };
+      return { ok: true, result: readSessionWorkspaceWritesV1(metadata, layers) };
     },
     readSessionComposerMetadata: async (address, context) => {
       const session = await resolveTransportForSession(address.sessionId, context.signal,

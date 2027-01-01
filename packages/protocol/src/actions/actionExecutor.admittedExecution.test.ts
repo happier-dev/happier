@@ -533,3 +533,67 @@ it.each([
     : { ok: false, errorCode: 'action_interactive_review_required' });
   expect(effects).toBe(allowed ? 1 : 0);
 });
+
+it.each(['direct', 'approval'] as const)('asks for workspace writes from a Workflow helper started through %s', async entry => {
+  const starts: unknown[] = [];
+  let stored: ApprovalRequest | null = null;
+  const runId = '00000000-0000-4000-8000-000000000ef1';
+  const actionId = 'execution.run.start';
+  const parent: ActionExecutorContext = {
+    ...context, serverIdentityId: 'home-identity', authority: 'account_automation', surface: 'agent',
+    actionCaller: { kind: 'workflowRun', runId, authorization: {
+      principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo',
+    } },
+    actionRequestAttributionV1: {
+      requestRef: 'original', requester: { accountId: 'owner', serverId: 'home-identity' },
+      persona: { serverId: 'home-identity', sessionId: 'parent-session' }, origin: null,
+    },
+    defaultSessionId: 'parent-session', defaultSessionMachineId: 'guest',
+    executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, workflowTriggerAsk: true,
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, ...(entry === 'approval' ? {
+      actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+    } : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }),
+  };
+  const executor = createActionExecutor({
+    resolveAgentStartContext: async () => ({
+      caller: { kind: 'originless', runId, runDepth: 0 }, baseline: { machineId: 'guest', directory: '/workspace' },
+      ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo',
+      acceptedStep: { workflowTriggerAsk: true },
+    }),
+    isApprovalExecutionOriginCurrent: async () => true,
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'guest' }),
+    executionRunStart: async (_sessionId, request, options) => {
+      starts.push({ permissionMode: request.permissionMode, workspaceWrites: options?.workspaceWrites });
+      return { runId: 'helper', callId: 'call', sidechainId: 'call' };
+    },
+    approvalsCreate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'workflow-helper-approval' };
+    },
+    approvalsGet: async () => stored && structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing Workflow approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = next;
+      return { ok: true };
+    },
+  });
+  const result = await executor.execute(actionId, {
+    sessionId: 'parent-session', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    instructions: 'Update the files', permissionMode: 'workspace_write', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response',
+  }, parent);
+  if (entry === 'approval') {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(starts).toEqual([]);
+    const decided = await executor.execute('approval.request.decide', {
+      artifactId: 'workflow-helper-approval', decision: 'approve',
+    }, { ...context, serverIdentityId: 'home-identity', actionRequestId: 'approve-helper' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
+  } else {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  }
+  expect(starts).toEqual([{ permissionMode: 'workspace_write', workspaceWrites: 'ask' }]);
+});

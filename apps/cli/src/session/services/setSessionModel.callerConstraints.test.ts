@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
+  readSessionWorkspaceWritesV1,
   SessionOwnerMetadataV1Schema,
   V2SessionRecordSchema,
   SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
@@ -9,6 +11,7 @@ import {
 
   getActionSpec,
 } from '@happier-dev/protocol';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SessionModelMutationReversalV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -193,6 +196,44 @@ describe('setSessionModel caller constraints at the effective selection boundary
     expect(sessionRpc.callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
       request: { v: 1, selection, connectedAccountBinding, applyTiming: 'next_prompt' },
     }));
+  });
+
+  it.each([
+    { mode: 'yolo', own: 'ask', role: undefined, after: undefined },
+    { mode: 'read-only', own: 'ask', role: undefined, after: 'ask' },
+    { mode: 'yolo', own: 'deny', role: undefined, after: 'deny' },
+    { mode: 'yolo', own: 'ask', role: 'ask', after: 'ask' },
+    { mode: 'yolo', own: 'ask', role: 'deny', after: 'deny' },
+  ] as const)('stores an owner-selected $mode with the resulting workspace policy $after', async ({ mode, own, role, after }) => {
+    const credentials = { token: 'account-token', encryption: null };
+    const current = { ...session, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(
+      SessionOwnerMetadataV1Schema.parse({ ...metadata, runtime: { workspaceWrites: own }, ...(role ? {
+        work: { sessionRolesV1: { roleId: 'builder', notes: '', overrides: {},
+          sessionRoles: { builder: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder', workspaceWrites: role } } } },
+      } : {}) }),
+    ) };
+    network.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: current } };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const executor = createActionExecutor(createCliActionDeps({ credentials, token: credentials.token,
+      serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', sessionId, mode: 'plain', ctx: null }));
+    await expect(executor.execute('session.permission_mode.set', { sessionId, permissionMode: mode }, {
+      surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+    })).resolves.toMatchObject({ ok: true });
+
+    const writes = network.patch.mock.calls;
+    expect(writes).toHaveLength(1);
+    const ownerMetadata = writes[0]?.[1]?.ownerMetadata;
+    expect(ownerMetadata).toMatchObject({ t: 'plain' });
+    const stored = SessionOwnerMetadataV1Schema.parse(ownerMetadata.v);
+    expect(stored.runtime).toMatchObject({ permissionMode: mode });
+    expect(stored.runtime?.workspaceWrites).toBe(after);
+    const reopened = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(session.metadata!), ownerMetadata: stored });
+    expect(readSessionWorkspaceWritesV1(reopened)).toBe(after);
   });
 
   it('refuses a restricted mode before metadata mutation and preserves an unrestricted caller', async () => {

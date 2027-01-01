@@ -7,7 +7,11 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { executeLegacyDaemonPresetStart } from '@/daemon/startup/executeLegacyDaemonPresetStart';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
-import { createActionExecutor, getActionSpec, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { type ApprovalRequestV2, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { createActionExecutor, formatQualifiedPluginActionId, getActionSpec, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { compileActionCliFields } from '@/cli/actions/compiledCommands';
 import { composeActionCliInput, parseActionCliInput } from '@/cli/actions/parseCommandInput';
 import { buildBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -212,6 +216,86 @@ describe('Session start from a Preset', () => {
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' });
         expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
         expect(launches).toEqual([]);
+    });
+
+    it('holds a plugin Session start in Ask with a Full access Preset and spends it after one approval', async () => {
+        const target = builtin;
+        const key = buildBackendTargetKeyV2(target);
+        const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+        const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+        const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
+            serverHttpBaseUrl: home.serverHttpBaseUrl, isCurrent: async () => true,
+            snapshot: { settings: accountSettingsParse({}), settingsVersion: 0, loadedAtMs: 1,
+                settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials) },
+        });
+        vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+        const preset = ProfileRecordV1Schema.parse({
+            v: 1, id: 'full', enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [],
+            definition: { kind: 'inline', profile: {
+                v: SESSION_PRESET_BODY_VERSION, id: 'full', name: 'Full access', createdAt: 1, updatedAt: 1,
+                preferredAgentTargetKey: key, defaultPermissionModeByTargetKey: { [key]: 'yolo' },
+            } },
+        });
+        const executionTarget = { serverId: 'home', machineId: 'machine' };
+        let request: ApprovalRequestV2 | undefined;
+        const starts: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+        const executor = createActionExecutor({
+            prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({
+                ...home, credentials, token: credentials.token, mode: 'plain', sessionId: '', ctx: null, savedSecretOperationContext,
+            }, home, { spawnConnectedServicesList: async () => { throw new Error('No service inventory requested'); } }),
+            readActionsSettings: () => normalizeActionsSettingsV1({
+                v: 1, actions: { 'session.spawn_new': { approvalRequiredSurfaces: ['plugin'] } },
+            }),
+            approvalsCreate: async ({ request: stored }) => {
+                request = ApprovalRequestV2Schema.parse(stored);
+                return { artifactId: 'plugin-start' };
+            },
+            approvalsGet: async () => request ?? null,
+            approvalsUpdate: async ({ request: updated }) => { request = ApprovalRequestV2Schema.parse(updated); return { ok: true }; },
+            isApprovalExecutionOriginCurrent: async () => true,
+            readSessionStartAgentRouting: candidate => candidate === key ? { target, key, routingId: 'codex' } : undefined,
+            profileActionExecute: createProfileActionExecuteV1({ operations: createProfileOperations({
+                readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+                    controlRevision: 'absent', records: [{ record: preset, revision: 1 }], diagnostics: [], referenceGuardRevision: 1 }),
+                writeRecord: async () => { throw new Error('Start must not edit the Preset'); },
+                deleteRecord: async () => { throw new Error('Start must not delete the Preset'); },
+            }) }),
+            sessionSpawnNew: async start => {
+                starts.push(start);
+                return { type: 'success', disposition: 'created', sessionId: 'new-session', executionTarget,
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+            },
+        });
+        const source = buildWorkflowActionContext({ runId: 'trigger-run', origin: { kind: 'direct', triggerAsks: true,
+            originSessionId: 'requester-session', authenticatedStarterV1: {
+                requestRef: 'requester-intent', requester: { serverId: 'home', accountId: 'requester' },
+            } },
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' } });
+        const parent = { pluginId: 'acme.plugin', localId: 'open' };
+        const plugin = createPluginInvocationActionsService({
+            seed: { plugin: { id: parent.pluginId, version: '1.0.0' }, occurrenceId: 'plugin-occurrence', surface: 'agent',
+                requestId: 'plugin-start-request', contribution: { id: parent.localId, qualifiedId: formatQualifiedPluginActionId(parent) },
+                sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(parent.pluginId).resolveCurrentPluginMaterializationRef,
+                initiatingActionCaller: source.actionCaller, session: { id: 'requester-session' },
+                approvalContext: { ...source, serverId: 'home', runtimeAccountId: 'requester', defaultSessionMachineId: 'machine' },
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+            actionExecutor: executor, invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        await expect(plugin.execute('session.spawn_new', {
+            creationKey: 'plugin-birth', executionTarget, profileId: 'full', directory: { kind: 'path', path: '/repo' },
+        }))
+            .resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'plugin-start' });
+        const askingStart = { permissionMode: 'default', configuration: { workspaceWrites: 'ask', permissionIntent: { value: 'default' } } };
+        expect(request).toMatchObject({ status: 'open', actionArgs: askingStart,
+            executionOriginV1: { caller: { kind: 'plugin', pluginId: parent.pluginId }, workflowTriggerAsk: true } });
+        expect(starts).toHaveLength(0);
+        await expect(executor.execute('approval.request.decide', { artifactId: 'plugin-start', decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'requester' }))
+            .resolves.toMatchObject({ ok: true });
+        expect(request?.execution, JSON.stringify(request?.execution)).toMatchObject({ ok: true });
+        expect(request?.status).toBe('executed');
+        expect(starts).toMatchObject([{ admittedInput: askingStart, context: { workflowTriggerAsk: true } }]);
     });
 
     it.each(['action', 'cli', 'released daemon spawn'] as const)('admits the Preset Role and directory once and carries Hidden through birth (%s ingress)', async ingress => {

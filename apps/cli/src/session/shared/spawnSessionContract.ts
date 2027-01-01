@@ -141,6 +141,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
   workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   nativeSandbox?: 'on' | 'off';
   /** Original cold-start operation, retained only until native Session open. Never serialized. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;

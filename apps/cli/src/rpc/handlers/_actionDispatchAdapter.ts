@@ -259,6 +259,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.workflowRoleReferences ? { workflowRoleReferences: localActionContext.workflowRoleReferences } : {}),
         ...(localActionContext?.agentStartWorkDepth !== undefined ? { agentStartWorkDepth: localActionContext.agentStartWorkDepth } : {}),
         ...(localActionContext?.agentStartWorkspaceWrites !== undefined ? { agentStartWorkspaceWrites: localActionContext.agentStartWorkspaceWrites } : {}),
+        ...(localActionContext?.workflowTriggerAsk ? { workflowTriggerAsk: localActionContext.workflowTriggerAsk } : {}),
         ...(localActionContext?.approvalProfileId !== undefined ? { approvalProfileId: localActionContext.approvalProfileId } : {}),
         ...(localActionContext?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
         ...(localActionContext?.bypassApprovals ? { bypassApprovals: true } : {}),

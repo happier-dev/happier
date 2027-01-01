@@ -1306,6 +1306,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
     });
     expect(appServer.updateConfig).toHaveBeenNthCalledWith(2, {
       permissionMode: 'safe-yolo',
+      workspaceWrites: undefined,
       modelId: 'gpt-5.4',
     });
     expect(appServer.updateConfig).toHaveBeenNthCalledWith(3, {

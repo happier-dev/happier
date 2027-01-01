@@ -319,6 +319,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     readReviewProjectInstructions?: (signal: AbortSignal) => Promise<readonly string[]>;
     permissionMode: string;
     workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
     /** The installed Account represented by unnamed owner input. Host-only. */
     runtimeAccountId?: string;

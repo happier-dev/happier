@@ -503,6 +503,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.approvalProfileTeamOrGroupDerived === undefined ? {}
       : { approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
+    ...(caller.kind === 'plugin' && params.context.workflowTriggerAsk ? { workflowTriggerAsk: true as const } : {}),
     ...(agentStartWorkDepth === undefined ? {} : { agentStartWorkDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     ...(externalAuthorization?.binding.workflowActionOrigin?.sessionStartLeaf

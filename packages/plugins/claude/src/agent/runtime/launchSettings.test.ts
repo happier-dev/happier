@@ -21,10 +21,13 @@ describe('resolveClaudeNativeLaunchSettings', () => {
   });
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('keeps sandboxed writes in approval for %s', interactionKind => {
     const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({
-      sandbox: { enabled: true, autoAllowBashIfSandboxed: true },
+      sandbox: { enabled: true, autoAllowBashIfSandboxed: true }, permissions: { defaultMode: 'auto' },
     })], interactionKind, permissionMode: 'default', launchSettings: {}, workspaceWrites: 'ask' });
     const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
     expect(settings.sandbox).toEqual({ enabled: true, autoAllowBashIfSandboxed: false });
+    expect(settings.permissions).toMatchObject({
+      defaultMode: 'default', disableAutoMode: 'disable', disableBypassPermissionsMode: 'disable',
+    });
   });
 
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('brings command questions in plan mode to Happier for %s launches', interactionKind => {

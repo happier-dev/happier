@@ -1364,6 +1364,12 @@ describe('workflow Session step executor', () => {
       review: 'none', inlineStart: true },
     { name: 'Agent Workflow birth retains its inherited Team profile', approvalProfileId: undefined,
       review: 'none', inlineStart: true, parentAgent: true },
+    { name: 'explicit trigger Ask limits Full access in a fresh Session', approvalProfileId: 'builtin:external_restricted',
+      review: 'approve', fromWebhook: true, freshOnly: true, triggerAsk: 'yolo' as const },
+    { name: 'explicit trigger Ask limits Full access in a Session start Action', approvalProfileId: 'builtin:external_restricted',
+      review: 'approve', fromWebhook: true, freshOnly: true, triggerAsk: 'yolo' as const, directSpawn: true },
+    { name: 'explicit trigger Ask preserves read only in a fresh Session', approvalProfileId: 'builtin:external_restricted',
+      review: 'approve', fromWebhook: true, freshOnly: true, triggerAsk: 'read-only' as const },
     { name: 'GitHub trigger with a deleted profile retains outside approval', approvalProfileId: 'builtin:external_restricted',
       review: 'approve', fromWebhook: true, freshOnly: true, deletedTrigger: true },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
@@ -1398,6 +1404,8 @@ describe('workflow Session step executor', () => {
       review: 'approve', fromWebhook: true, replay: 'no_choice' },
     { name: 'GitHub webhook preserves its trigger choice in Run Again', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true, replay: 'trigger' },
+    { name: 'manual replay of a GitHub Ask Run', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'trigger', manualReplayPermission: true },
     { name: 'GitHub webhook lets an agent repeat a Run and its Review under a trigger choice that allows the Action', approvalProfileId: undefined,
       review: 'none', fromWebhook: true, replay: 'trigger', allowingTrigger: true },
     { name: 'manual Workflow repeats under its step profile', approvalProfileId: undefined,
@@ -1434,7 +1442,7 @@ describe('workflow Session step executor', () => {
     const deletedTrigger = 'deletedTrigger' in testCase;
     const inheritedTrigger = 'inheritedTrigger' in testCase;
     let triggerProfile = deletedTrigger ? '598a3307-b427-48f4-9c38-ee93497014e0'
-      : replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
+      : replaySource === 'trigger' || 'triggerAsk' in testCase ? 'builtin:external_restricted' : explicitProfiles?.trigger;
     const artifactProfiles = allowingTrigger ? await import('@happier-dev/protocol/actions/approvalProfileArtifactV1') : undefined;
     const replayDefinitionId = 'c443aa51-af47-454c-b437-326c096e36d5';
     const readinessEvents: string[] = [];
@@ -1711,17 +1719,22 @@ describe('workflow Session step executor', () => {
       const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
       const defineStep = { kind: 'step' as const, document: { text: 'Read this event', references: [], attachments: [] },
         input: [], result: { kind: 'text' as const } };
+      const directSpawn = 'directSpawn' in testCase;
       const spawn: WorkflowActionLeafV1 = { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {
         executionTarget: { kind: 'literal', value: { serverId: 'server-1', machineId } },
         directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
         agentTarget: { kind: 'literal', value: agentTarget },
-      }, ...(explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
+        ...(directSpawn ? { permissionMode: { kind: 'literal', value: testCase.triggerAsk } } : {}),
+        ...('manualReplayPermission' in testCase ? { permissionMode: { kind: 'literal', value: 'yolo' } } : {}),
+      }, ...(directSpawn ? { execution: { approvalProfileId: 'builtin:full-trust' } }
+        : explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
       const childId = '8814db8b-c9df-4083-a0e3-cdfafd6dc29e';
       const definition: WorkflowDefinitionV1 = { version: 1,
         inputs: replaySource === 'no_choice' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
-        defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource ? [spawn] : [
+        defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource || directSpawn ? [spawn] : [
         { ...defineStep, id: 'launch', inputMode: 'none', document: { text: '', references: [], attachments: [] },
-          execution: { conversation: { kind: 'fresh' }, ...(freshOnly && !deletedTrigger ? { approvalProfileId }
+          execution: { conversation: { kind: 'fresh' }, ...('triggerAsk' in testCase ? { permissionMode: testCase.triggerAsk } : {}),
+          ...('triggerAsk' in testCase ? { approvalProfileId: 'builtin:full-trust' } : freshOnly && !deletedTrigger ? { approvalProfileId }
             : explicitProfiles ? { approvalProfileId: 'builtin:external_restricted' } : {}) } },
         ...(freshOnly ? [] : [
           ...(explicitProfiles || triggerProfile ? [] : [{ ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' as const } } }]),
@@ -1777,6 +1790,12 @@ describe('workflow Session step executor', () => {
         };
         const original = open(runId, storage);
         const stores = new Map([[runId, storage]]);
+        executeRunStorage = operation => {
+          const id = 'runId' in operation ? operation.runId : undefined;
+          const selected = typeof id === 'string' ? stores.get(id) : undefined;
+          if (!selected) throw new Error('Expected addressed Workflow Run');
+          return selected.execute(operation);
+        };
         const agentStartContext = {
           caller: { kind: 'session' as const, sessionId: 'origin-session', starterDepth: 0, turnDepth: 0 },
           baseline: { machineId, directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
@@ -1890,6 +1909,12 @@ describe('workflow Session step executor', () => {
           expect(result, explanation).toMatchObject({ ok: true, result: { admission: 'created' } });
           expect(artifacts.size, explanation).toBe(before.artifacts);
           const snapshot = open(nextId, next);
+          if ('manualReplayPermission' in testCase) {
+            expect(snapshot.origin).toMatchObject({
+              authenticatedStarterV1: { requestRef: requestId, requester: { accountId: 'account-1' } },
+              actionPolicy: { surface: 'ui' },
+            });
+          }
           const selected = snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn');
           if (selected?.kind !== 'action') throw new Error('Replay lost the changing Action');
           if (replaySource === 'trigger') {
@@ -1928,6 +1953,10 @@ describe('workflow Session step executor', () => {
           }
           await expect(pendingReplay).resolves.toMatchObject({ state: 'succeeded' });
           expect(launches).toHaveLength(before.launches + 1);
+          if ('manualReplayPermission' in testCase) {
+            expect(launches.at(-1)).toMatchObject({ permissionMode: 'yolo' });
+            expect(launches.at(-1)?.workspaceWrites).toBeUndefined();
+          }
           if (mode !== 'whole') expect(launches.at(-1)).toMatchObject({ initialTitle: title });
         };
 
@@ -2074,6 +2103,12 @@ describe('workflow Session step executor', () => {
           expect(open(agentRoundId, stores.get(agentRoundId)!).origin).toMatchObject({
             actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' } });
         }
+        if ('manualReplayPermission' in testCase) {
+          const manual = await replay(runId, 'whole', 'person');
+          if (!manual) throw new Error('Present person could not replay');
+          await finishReplay(manual, 'whole');
+          return;
+        }
         for (const mode of ['whole', 'chosen', 'test_step'] as const) {
           const byAgent = await replay(runId, mode, 'agent');
           if (allowingTrigger && mode !== 'whole' && byAgent) await finishReplay(byAgent, mode, true);
@@ -2183,9 +2218,9 @@ describe('workflow Session step executor', () => {
       assert.ok(typeof first === 'string',
         `Startup escaped review: ${JSON.stringify({ result: first, progress: readWebhookProgress?.(), readinessEvents })}`);
       const request = await actionDeps.approvalsGet!({ artifactId: first, serverId: 'server-1' });
-      expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
+      expect(request).toMatchObject({ status: 'open', approval: { flow: 'directSpawn' in testCase ? 'deferred' : 'blocking' },
         ...(deletedTrigger ? { executionOriginV1: { approvalProfileId, approvalProfileSource: 'outside_start' } }
-          : freshOnly ? { deciderRequirement: 'person', executionOriginV1: {
+          : freshOnly && !('triggerAsk' in testCase) ? { deciderRequirement: 'person', executionOriginV1: {
             approvalProfileId, caller: { kind: 'workflowRun', runId: webhookRunId,
               authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
           } } : {}) });
@@ -2240,6 +2275,12 @@ describe('workflow Session step executor', () => {
         });
       } else {
         expect(launches[0]?.approvalProfileId).toBe(approvalProfileId);
+        if ('triggerAsk' in testCase) {
+          expect(launches[0]).toMatchObject({
+            permissionMode: testCase.triggerAsk === 'yolo' ? 'default' : 'read-only',
+            workspaceWrites: 'ask',
+          });
+        }
       }
       expect(artifacts.size).toBe((review === 'approve' ? 1 : 0) + (savedWorkflow ? 1 : 0));
       return;

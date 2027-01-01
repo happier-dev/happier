@@ -1034,6 +1034,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             isCurrent: nativeIdentity.isCurrent,
                                             services: invocationServices,
                                             executionRunId: runId,
+                                            workflowTriggerAsk: options.workflowTriggerAsk,
                                             sendAgentSessionMediaCommitted: runTranscriptSession?.sendAgentSessionMediaCommitted,
                                             resolveMemberTranscriptFilesystem: readRunnerDaemonMemberTranscriptFilesystem(operationServices),
                                             nativeLaunch,
@@ -1178,6 +1179,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 readOwnTurnWorkAuthority: options.readOwnTurnWorkAuthority,
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,
+                                workflowTriggerAsk: options.workflowTriggerAsk,
                                 start: options.start ?? {},
                                 ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                 ...(options.getPermissionRequestStore

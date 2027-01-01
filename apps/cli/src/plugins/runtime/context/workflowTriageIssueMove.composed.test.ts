@@ -132,7 +132,7 @@ function runWorkflowTransition(
       evidence: { eventRef: TASK_RETURNED_EVENT_REF_V1, sourceSelectorId: 'source' },
     } } as const;
     const witness = {
-      kind: 'approval_replay_automation', runId: caller.runId, actionRequestId: 'move-returned-issue', caller,
+      kind: 'approval_replay', runId: caller.runId, actionRequestId: 'move-returned-issue', caller,
       admission: {
         run: { origin: { kind: 'automation', automationId: caller.automationId, cause: caller.cause } },
         accepted: { triggerEventValues: [{ event: TASK_RETURNED_EVENT_REF_V1, path: ['about'], value: entryRef }] },

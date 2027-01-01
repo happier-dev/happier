@@ -66,6 +66,7 @@ import {
     clearAcpSessionModeIntentSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataWriters';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
@@ -3614,6 +3615,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }),
                 protocols: createPublicAcpRuntimeProtocols({
                     onSessionOpening: () => hostRuntimeParams.onToolNormalizationSource?.(acpToolNormalizationSource),
+                    ...(sessionProcessEnvironment()[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY] === '1' ? { workflowTriggerAsk: true } : {}),
                     nativeLaunch,
                     pluginId: identity.pluginId,
                     agentId: identity.agentId,

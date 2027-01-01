@@ -919,7 +919,8 @@ function createCodexNativeAppServerConversationRuntime(
           await appServer.updateConfig({
             ...(permissionMode !== null ? { permissionMode } : {}),
             ...(options?.activeSessionPolicyTurnId ? { activeSessionPolicyTurnId: options.activeSessionPolicyTurnId } : {}),
-            ...(request.workspaceWrites !== undefined ? { workspaceWrites: request.workspaceWrites } : {}),
+            // A permission snapshot can explicitly remove the previous workspace limit.
+            ...(permissionMode !== null || request.workspaceWrites !== undefined ? { workspaceWrites: request.workspaceWrites } : {}),
             ...(modelId ? { modelId } : {}),
           });
           if (permissionMode !== null) changed.push('permissionIntent');

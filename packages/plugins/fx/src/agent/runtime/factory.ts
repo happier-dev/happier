@@ -34,14 +34,18 @@ const options = {
 function createFxAcpOptions(
   request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment'>,
   permissionMode: string,
+  workspaceAsks: boolean,
 ): AgentAcpRuntimeOptions {
   // The start argument holds for this process only; an ACP mode call would replace the person's own FX default.
-  const launched = { ...options, transport: { ...options.transport, args: [...options.transport.args, '--permission-mode', permissionMode] } };
+  const launched = workspaceAsks ? {
+    ...options,
+    definition: { ...options.definition, permissionModeArgv: { flag: '--permission-mode', map: FX_PERMISSION_MODE_MAPPING } },
+  } : { ...options, transport: { ...options.transport, args: [...options.transport.args, '--permission-mode', permissionMode] } };
   if (!request.providerBinding && !hasFxConnectedAccount(request.launchEnvironment)) return launched;
   const selectedKey = FX_NATIVE_KEY_PURPOSES.find(row => Object.hasOwn(request.launchEnvironment?.values ?? {}, row.environmentKey));
   const connectedServiceId = selectedKey && buildQualifiedPluginContributionKey(selectedKey.service);
   // Native choices carry no independent observation of membership in the selected source.
-  return { ...launched, definition: { ...options.definition, sessionUpdates: { ...FX_SESSION_UPDATES,
+  return { ...launched, definition: { ...launched.definition, sessionUpdates: { ...FX_SESSION_UPDATES,
     projectOutputDiagnostic: (text, turn) => projectFxOutputDiagnostic(text, turn, connectedServiceId) }, models: {
     catalogConfidence: 'account_unverified',
     projectModel: (_raw, model) => model,
@@ -121,7 +125,7 @@ export const createFxAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[
     await verifyProviderBinding(request, context);
     const launchEnvironment = await prepareFxConnectedAccount(request.launchEnvironment, context.signal, request.configuration?.model.value);
     return {
-      options: createFxAcpOptions(request, permissionMode),
+      options: createFxAcpOptions(request, permissionMode, request.configuration?.workspaceWrites === 'ask'),
       request: launchEnvironment ? { launchEnvironment } : {},
     };
   }),

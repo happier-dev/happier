@@ -1,7 +1,9 @@
+import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { logger } from '@/ui/logger';
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewFindingCheckedComparisonV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
@@ -65,6 +67,7 @@ import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readWorkflowActionApprovalSettlement, withWorkflowActionFailureRequestId } from './actionApproval';
 import { createWorkflowObservationClock } from './workflowDeadline';
+import { resolveWorkflowAskSessionPermission, retainWorkflowAskPlanMode, workflowTriggerRequiresAsk } from './sessionStepAsk';
 
 type WorkflowExecutionRunConversation = Readonly<{
   runId: string;
@@ -188,6 +191,7 @@ async function actionContextFor(
     ...await deps.buildActionContext({ ...params, workDepth: deps.workDepth }),
     actionCaller: workflowContext.actionCaller,
     workflowSessionInput: workflowContext.workflowSessionInput,
+    workflowTriggerAsk: workflowContext.workflowTriggerAsk,
   };
   const carried = deps.startHost ? await resolveTokenStartContext(admittedContext, { ...deps.startHost, workflowStep: true,
     started: Boolean(params.invocation.execution || params.observationOnly), ...(params.signal ? { signal: params.signal } : {}) }) : null;
@@ -924,10 +928,22 @@ export async function prepareWorkflowDetachedExecutionRunStep(
   if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
+  const asksBeforeWriting = workflowTriggerRequiresAsk(params.origin, params.automationCause);
   const toolFree = params.tools !== undefined || params.step.decisionMode !== undefined;
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
-    permissionMode: permission.normalizedMode,
+    permissionMode: asksBeforeWriting ? resolveWorkflowAskSessionPermission(permission.normalizedMode) : permission.normalizedMode,
+    ...(asksBeforeWriting ? {
+      approvalProfileId: resolveWorkflowApprovalProfileSelectionV1({
+        step: params.execution.approvalProfileId,
+        admitted: { from: 'trigger', profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+      }).profileId,
+      workspaceWrites: resolveWorkspaceWritesV1(params.execution.workspaceWrites, 'ask'),
+      acpSessionModeId: retainWorkflowAskPlanMode(
+        params.execution.agentTarget ? resolveSessionCreationAgentTarget(params.execution.agentTarget) ?? undefined : undefined,
+        params.execution.acpSessionModeId,
+      ),
+    } : {}),
     ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
   const retainedConversation = await resolveRetainedConversation(deps, params, conversation, runtimeSelection);

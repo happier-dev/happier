@@ -38,7 +38,8 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import { readSessionStartConnectedServiceFacts, readTokenOwnerContext, readUnchosenSessionStartAccounts } from './readSessionStartConnectedServiceFacts';
 import { readSessionStartSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
-import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection,
+import { resolveWorkflowAskSessionConfiguration } from '@/daemon/workflows/sessionStepAsk';
+import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, resolveSessionCreationAgentTarget, type ReadMachineAgentProjection,
   type SessionCreationAgentConnectedAccounts } from './resolveSessionCreationAgentTarget';
 import { prepareOriginalAccountManagedPresetAcquire } from '@/api/managedPresetOrigination';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -105,7 +106,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
           ),
         }
         : context.sessionCreationDefaults;
-      return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...request, agentTarget })), defaults };
+      const triggerAsk = context.workflowTriggerAsk && !context.approvedActionReplay
+        ? resolveWorkflowAskSessionConfiguration(resolveSessionCreationAgentTarget(agentTarget) ?? undefined,
+            request.agentModeId, request.permissionMode ?? defaults.defaultPermissionMode, request.configuration)
+        : undefined;
+      return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({
+        ...request, agentTarget, ...triggerAsk,
+      })), defaults };
     }
     if (!params.credentials) return unavailable('requester_account_unavailable');
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
@@ -379,7 +386,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     // its operand intact when defaults only repeat that same explicit choice.
     const retainsReviewedMachineTarget = selected.placement.source === 'request' && !input.sessionPlacement
       && readHostAdmittedReviewedChildRoleV1(context, SESSION_SPAWN_NEW_ACTION_ID_V1, input) !== null;
-    const exactInput = admitSessionSpawnNewActionInputV2({ ...authoredInput, executionTarget,
+    const triggerAsk = context.workflowTriggerAsk && !context.approvedActionReplay
+      ? resolveWorkflowAskSessionConfiguration(resolvedAgent ?? undefined, authoredInput.agentModeId,
+          authoredInput.permissionMode ?? decision.fields.permissionMode, authoredInput.configuration)
+      : undefined;
+    const exactInput = admitSessionSpawnNewActionInputV2({ ...authoredInput, ...triggerAsk, executionTarget,
       ...(selected.placement.source === 'request' && input.sessionPlacement
         ? { sessionPlacement: input.sessionPlacement }
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),

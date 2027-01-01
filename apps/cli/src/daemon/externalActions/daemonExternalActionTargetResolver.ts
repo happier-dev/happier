@@ -1,3 +1,4 @@
+import { workflowTriggerRequiresAsk } from '@/daemon/workflows/sessionStepAsk';
 import { configuration } from '@/configuration';
 import { resolveMachineControlLocalityProof } from '@/session/machineControlLocality';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -256,10 +257,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         machineId: requester.machineId, acquireRequester: signal => acquire(requester, signal) }));
       return true;
     };
-    const carryApprovedAutomation = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
+    const carryApprovedWorkflowAdmission = (approved: NonNullable<Awaited<ReturnType<typeof readApprovedWorkflowInvocation>>>) => {
       if (!onWorkflowStepAdmission) return;
-      const admission = projectWorkflowApprovalReplayAdmission(approved.admission, origin.requestId);
-      if (admission) onWorkflowStepAdmission(admission);
+      const { run, accepted } = approved.admission;
+      const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
+      onWorkflowStepAdmission(projectWorkflowApprovalReplayAdmission(approved.admission, origin.requestId,
+        workflowTriggerRequiresAsk(accepted.origin, cause)));
     };
     // Any admitted Run principal replays with its Run's requester custody, as
     // its live steps do, whether or not its Start was signed. False refuses the replay.
@@ -296,7 +299,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           onVerifiedWorkflowDeploymentOwners?.(owners);
         }
       }
-      carryApprovedAutomation(approved);
+      carryApprovedWorkflowAdmission(approved);
       if (taskTakeInvocationRecordId && approved.execution.admittedTaskStart) {
         onVerifiedWorkflowTaskStart?.(approved.execution.admittedTaskStart);
       }

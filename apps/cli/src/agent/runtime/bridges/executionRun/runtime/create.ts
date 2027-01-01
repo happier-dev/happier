@@ -212,6 +212,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
     accountSettings?: AccountSettings | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -963,6 +964,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(runnerAccount.materialization ? { runnerConnectedAccountMaterialization: runnerAccount.materialization } : {}) } : {}),
                 permissionMode: opts.permissionMode,
                 workspaceWrites: opts.workspaceWrites,
+                workflowTriggerAsk: opts.workflowTriggerAsk,
                 nativeSandbox: opts.nativeSandbox,
                 accountSettings: opts.accountSettings ?? null,
                 ...(opts.resolveAccountSettingsSnapshot ? { resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot } : {}),
@@ -1122,6 +1124,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
     workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerConnectedServices?: ConnectedServiceBindingsV2;
@@ -1241,6 +1244,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
             permissionMode: opts.permissionMode,
             workspaceWrites: opts.workspaceWrites,
+            workflowTriggerAsk: opts.workflowTriggerAsk,
             accountSettings,
             ...(opts.connectedServices !== undefined ? { connectedServices: opts.connectedServices } : {}),
             ...(opts.providerConnectedServices ? { providerConnectedServices: opts.providerConnectedServices } : {}),

@@ -925,7 +925,7 @@ Fatal startup marker: ${launchKey}
     });
   });
 
-  it.each(['deny', 'allow'] as const)('launches a Pi judge run with workspace writes set to %s', async (workspaceWrites) => {
+  it.each(['deny', 'ask', 'allow'] as const)('launches a Pi judge run with workspace writes set to %s', async (workspaceWrites) => {
     const boundary = hostBoundaries();
     const runId = 'pi-judge-policy';
     const run = await openFiniteAgentConversation((createPiAgentRuntime().sessions?.open as AgentConversationOpener), {
@@ -942,7 +942,7 @@ Fatal startup marker: ${launchKey}
       const args = boundary.spawn.mock.calls[0]![0].launch.args;
       const configPath = args[args.indexOf('--happier-tools-config') + 1]!;
       expect(JSON.parse(readFileSync(configPath, 'utf8'))).toMatchObject({
-        nativeTools: workspaceWrites === 'deny' ? ['read', 'grep', 'find', 'ls'] : null,
+        nativeTools: workspaceWrites !== 'allow' ? ['read', 'grep', 'find', 'ls'] : null,
       });
     } finally {
       await run.dispose();

@@ -1018,6 +1018,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 ? { signExternalActionApprovalInput: source.signExternalActionApprovalInput } : {}),
             ...(source?.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
             ...(source?.approvalProfileId !== undefined ? { approvalProfileId: source.approvalProfileId } : {}),
+            ...(source?.workflowTriggerAsk ? { workflowTriggerAsk: source.workflowTriggerAsk } : {}),
             ...(source?.approvalProfileTeamOrGroupDerived !== undefined
                 ? { approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived } : {}),
             ...(source?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),

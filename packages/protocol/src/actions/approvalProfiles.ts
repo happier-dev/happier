@@ -91,6 +91,13 @@ export function isExternalRestrictedApprovalProfileIdV1(id: string | null | unde
   return id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
 }
 
+export function workflowTriggerRequiresAskV1(policy: Readonly<{
+  approvalProfileSource?: WorkflowApprovalProfileSourceV1 | 'none';
+  approvalProfileId?: string | null;
+}> | undefined): boolean {
+  return policy?.approvalProfileSource === 'trigger' && isExternalRestrictedApprovalProfileIdV1(policy.approvalProfileId);
+}
+
 export function getBuiltInApprovalProfileV1(id: string | null | undefined): ApprovalProfileV1 | null {
   if (id === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID) {
     return EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1;

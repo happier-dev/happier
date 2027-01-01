@@ -5,7 +5,26 @@ import { projectReviewBeforeAfterV1 } from '@happier-dev/protocol/reviews/review
 import { projectReviewTryItExpectationsV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { WorkflowReviewCaptureResultV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionCaptureV1';
 import { captureReviewComparisonWorkflowV1, selectReviewComparisonScenariosV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { createAccountInvocationContext } from '@/plugins/runtime/invocation/createAccountInvocationContext';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol';
+import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import { createTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/targetActionRegistry';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
+import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonExternalActionContributedInvoker, createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PluginMachineMaterializationExecutionOriginV1Schema } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { readSpawnOutgoingAllowed } from '@/api/machine/rpcHandlers.mcpServers';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -48,6 +67,8 @@ import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/sess
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { createWorkflowFinalActionReportSettlement } from './workflowStepReports';
@@ -88,7 +109,6 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
-import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol/actions';
 import tweetnacl from 'tweetnacl';
@@ -142,9 +162,9 @@ import { createPluginInvocationActionsService } from '@/plugins/runtime/invocati
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { bindApiSessionSocketMock, createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
 import { SESSION_GOAL_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createCliActionExecutor, createCliActionHost } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -194,7 +214,6 @@ import { createWorkflowSessionStepExecutor, createProductionWorkflowConversation
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { enqueueWorkflowSessionInput, type observeWorkflowSessionInputResult } from './stepExecution';
 import { buildWorkflowActionContext, createWorkflowActionReplayStartContextReader } from './workflowActionContext';
-import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
@@ -212,7 +231,9 @@ import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile'
 import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execution/runs/resultContractV1';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { SessionGoalGetResponseV1Schema, SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import {
   readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1,
@@ -258,6 +279,19 @@ import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflo
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+
+import { createProductionWorkflowRunCoordinator } from './production';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { readTriageActionsForSurface } from '../../../../../packages/plugins/triage/src/actions/actionsCatalog';
+import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../../../packages/plugins/triage/src/settings/actions';
+import { createTestkitAccountKv } from '../../../../../packages/plugins/triage/src/settings/testkit/accountKv.test-support';
 
 const socket = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: socket.io }));
@@ -1334,7 +1368,7 @@ async function withDeepSecSpawn(run: (fixture: Readonly<{
   bin: string;
   native: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
   assertSpawned: (count?: number) => Promise<void>;
-  assertReadOnlyRefusal: () => Promise<void>;
+  assertReadOnlyRefusal: (triggerAsk: boolean) => Promise<void>;
 }>) => Promise<void>): Promise<void> {
   await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, machineId: defaultWorkspace.machineId,
     prepareAccountRoleOverrides: true, runtimePluginIds: [DEEPSEC_PLUGIN.manifest.id, otherAgentTarget.identity.pluginId, 'happier.scm.backend.git'],
@@ -1375,8 +1409,9 @@ async function withDeepSecSpawn(run: (fixture: Readonly<{
         expect(commands.split('\n').filter(command => command.startsWith('scan ')),
           JSON.stringify({ status: state?.status, error: state?.error, commands })).toHaveLength(count);
       };
-      const assertReadOnlyRefusal = async () => {
+      const assertReadOnlyRefusal = async (triggerAsk: boolean) => {
         expect(startNative).toHaveBeenCalledOnce();
+        expect(startNative.mock.calls[0]?.[2]?.workflowTriggerAsk === true).toBe(triggerAsk);
         expect(startNative.mock.calls[0]?.[2]?.actionCaller).toMatchObject({ kind: 'workflowRun' });
         expect(startNative.mock.calls[0]?.[2]?.actionCaller).not.toHaveProperty('stepSavedByOwner');
         const started = await startNative.mock.results[0]?.value;
@@ -1539,6 +1574,469 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     });
     expect(run.reason).toBe(refusal.code);
     expect(h.launches).toEqual([]);
+  });
+
+  it.each([
+    { origin: 'automation', decision: 'approve' },
+    { origin: 'automation', decision: 'reject' },
+    { origin: 'direct', decision: 'approve' },
+  ] as const)('settles the assigned issue Fix in Ask after $decision for $origin origin', async ({ origin, decision }) => {
+    const question = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<TargetActionApprovalRequestV1>();
+    const fixInputs: unknown[] = [];
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-assigned-issue')!;
+    const declaration = TRIAGE_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId)!;
+    const actionDefinition = projectDaemonContributedActionDefinition(TRIAGE_MANIFEST, declaration);
+    const automationId = 'fix-assignments';
+    const triggerId = 'watch-assignments';
+    const runId = origin === 'direct' ? '00000000-0000-4000-8000-000000000ec6'
+      : decision === 'approve' ? '00000000-0000-4000-8000-000000000ec4' : '00000000-0000-4000-8000-000000000ec5';
+    const sourceInstanceId = '00000000-0000-4000-8000-000000000033';
+    const source = { pluginId: GITHUB_MANIFEST.id, localId: 'github-forge' };
+    const localRef = { kindId: 'issue', collisionScope: 'github:77', entryId: '26' };
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'octo/private-repo' };
+    const assignment = normalizeGithubAutomationEvent({ kind: 'issueAssigned', repository: { repositoryId: '77', nameWithOwner: repository.repository },
+      issue: { id: '26', number: 26, title: 'Private issue' }, assigneeLogin: 'viewer' });
+    const firing = { v: 1, kind: 'pluginEvent', ...assignment, sourceSelectorId: '00000000-0000-4000-8000-000000000034',
+      occurrenceId: 'issue-26-assigned', occurredAt: 1 } as const;
+    const occurrence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+      ...firing, sourceInstanceId, sourceContractVersion: 1,
+      observationReceivedAt: 1, filter: { version: null, result: 'matched' },
+    });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: firing }), occurredAt: occurrence.occurredAt,
+      evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+    });
+    const accountId = 'assigned-issue-requester';
+    const serverId = 'assigned-issue-home';
+    const serverIdentityId = 'srv_assigned-issue-home';
+    const target = { serverId, machineId: workspace.machineId };
+    const custody = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId, storedSession: true }, foreign: { accountId: 'foreign' }, sessionId: 'assignment-origin' });
+    const installed = custody.installed.credentials;
+    const requester = custody.requester.credentials;
+    const profileId = 'fix-full-access';
+    const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Fix Full access',
+      checkout: 'reuse_workspace', extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: { [otherEngine]: 'bypassPermissions' },
+      defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: { [otherEngine]: true }, createdAt: 1, updatedAt: 1 });
+    const record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, enabled: true, promptStack: [], secretBindings: {},
+      definition: { kind: 'inline', profile } });
+    const page = ProfileRowsListResponseV1Schema.parse({ status: 'listed', rows: [{ id: record.id, revision: 1,
+      content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record }) }],
+      nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
+    const launches: unknown[] = [];
+    let started: ReturnType<typeof createCurrentSessionProjectionRecordFixture> | undefined;
+    const recordLaunch = (raw: unknown) => {
+      const request = SpawnDaemonSessionRequestSchema.parse(raw);
+      launches.push(request);
+      const fields = buildSessionMetadataEnvelopeCreateFields({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain' }), credentials: requester, accountEncryptionMode: 'plain',
+        storedContentMode: 'plain', agentState: null, metadata: { path: workspace.directory, host: 'fixture', machineId: target.machineId,
+          permissionMode: request.permissionMode, sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence },
+      });
+      started = createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('assigned-issue-fix'),
+        encryptionMode: 'plain', active: true, machineId: target.machineId, dataEncryptionKey: null,
+        metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata });
+    };
+    const machineRead = (method: string) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return preparedDirectory;
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+        protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+          claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+        } },
+      };
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+        'cli.claude': { ok: true, checkedAt: 1, data: { installed: true, version: '1.0.0', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+          install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+      } };
+      return undefined;
+    };
+    bindApiSessionSocketMock(socket.io, createApiSessionSocketStub({
+      async emitWithAck(event, payload) {
+        const method = payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string'
+          ? payload.method.replace(`${target.machineId}:`, '') : '';
+        const result = machineRead(method);
+        if (result !== undefined) return { ok: true, result };
+        return new Promise(resolve => {
+          if (!respondToExactMachineSessionSpawnRpc({ event, args: [payload, resolve], machineId: target.machineId,
+            sessionId: 'assigned-issue-fix', onSpawnRequest: recordLaunch })) {
+            resolve({ ok: false, error: 'Unexpected Machine method' });
+          }
+        });
+      },
+    }));
+    onTestFinished(() => { socket.io.mockReset(); });
+    const home = 'https://assigned-issue.test';
+    const inHome = <T>(run: () => T) => runWithServerHttpBaseUrl({ serverId, serverApiUrl: home }, run);
+    if (origin === 'direct') {
+      resetActiveAccountSettingsSnapshotForTests();
+      inHome(() => publishAccountActionSettings(requester.token, { v: 1 }));
+      onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+    }
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === PROFILE_ROWS_ROUTE_V1) {
+        expect(options?.headers?.Authorization).toBe(`Bearer ${requester.token}`);
+        return { status: 200, data: page };
+      }
+      if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+        expect(options?.headers?.Authorization).toBe(`Bearer ${requester.token}`);
+        return { status: 200, data: { status: 'present', revision: 1,
+          content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+      }
+      if (path === `/v1/machines/${target.machineId}`) return { status: 200, data: { machine: {
+        ...createAvailableSessionSpawnMachineSnapshot(target.machineId), storageMode: 'plain', active: true,
+      } } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain', settingsVersion: 1 }) };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v2/sessions/assigned-issue-fix' && started) return { status: 200, data: { session: started } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 1 } };
+      if (path === PROFILE_TRANSFER_ROUTE_V1 || path.endsWith('/lastUsedProfile')) return { status: 200, data: { status: 'absent' } };
+      throw new Error(`Unexpected Home read: ${path}`);
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return Response.json({ id: accountId });
+      if (path === '/v1/features') return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId },
+        encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } });
+      throw new Error(`Unexpected Home fetch: ${path}`);
+    });
+    const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      const path = new URL(String(config.url)).pathname;
+      if (path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+      throw new Error(`Unexpected Home request: ${path}`);
+    });
+    const projectRows = [createPlainProjectAccountRefRow({ id: 'private-checkout', serverId,
+      machineId: target.machineId, rootPath: workspace.directory, createdAtMs: 1, projectKey: 'private-repo' })];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `${PROFILE_ROWS_ROUTE_V1}/records/read`) {
+        expect(body).toMatchObject({ id: profileId });
+        expect(options?.headers?.Authorization).toBe(`Bearer ${requester.token}`);
+        return { status: 200, data: { row: { status: 'present', revision: 1, content: page.rows[0]!.content },
+          transferControl: { status: 'absent' } } };
+      }
+      if (path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`)) return projectAccountRowsReadHttpResponse(projectRows, path, body);
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+      throw new Error(`Unexpected Home write: ${path}`);
+    });
+    const preparedDirectory = { ok: true, directory: workspace.directory, directoryKind: 'path',
+      directoryCreationRequired: false, checkout: null } as const;
+    const directoryRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return preparedDirectory;
+      throw new Error(`Unexpected directory request: ${method}`);
+    });
+    onTestFinished(() => { http.mockRestore(); fetch.mockRestore(); request.mockRestore(); post.mockRestore(); directoryRpc.mockRestore(); });
+
+    const nestedHost = createCliActionHost({
+      token: requester.token, credentials: requester, isCredentialCurrent: async () => true, sessionId: '', serverId, serverIdentityId,
+      serverHttpBaseUrl: home, mode: 'plain', ctx: null,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({}) }),
+      machineAdmissionTransport: async () => { throw new Error('The fixture stops at native launch'); },
+      machineActionDirectTargetTransport: { machineId: target.machineId, async invoke(method) {
+        const result = machineRead(method);
+        if (result === undefined) throw new Error(`Unexpected Machine request: ${method}`);
+        return result;
+      } },
+      sessionSpawnDirectTargetTransport: {
+        machineId: target.machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        prepare: async () => preparedDirectory,
+        spawnedSession: {
+          spawn: async request => {
+            recordLaunch(request);
+            return { type: 'success', sessionId: 'assigned-issue-fix', sessionCreationOutcome: {
+              disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+            } };
+          },
+          resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+        },
+      },
+    });
+    const taskRows = new Map<string, AccountJsonKvRow>();
+    const readTaskRow = (key: string) => taskRows.get(key) ?? { key, value: null, version: -1 };
+    const taskPort: AccountJsonKvCollectionPort = {
+      read: async key => readTaskRow(key),
+      list: async prefix => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        const errors = mutations.map(row => readTaskRow(row.key)).filter((row, i) => row.version !== mutations[i]!.version);
+        if (errors.length > 0) return { success: false, errors };
+        const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) taskRows.set(row.key, row);
+        return { success: true, results };
+      },
+    };
+    let handlerError: string | undefined;
+    let handlerResult: unknown;
+    const actionCalls: unknown[] = [];
+    const artifactId = 'assigned-issue-fix-approval';
+    const questions: TargetActionApprovalRequestV1[] = [];
+    let stored: TargetActionApprovalRequestV1 | null = null;
+    const nested = createActionExecutor({
+      ...nestedHost.deps,
+      sessionSendMessage: async input => {
+        fixInputs.push(input);
+        return { status: 'accepted', localId: 'fix-input' };
+      },
+      readSessionMachineId: async () => target.machineId,
+    });
+    const { collections, control } = createTestkitCorpusCollections();
+    const instance = { v: 1, instance: { source, sourceInstanceId }, localInstanceKey: repository.repository,
+      configuration: { v: 1, token: 'repo-77' }, binding: { purpose: 'github-source', source: 'native',
+        service: { pluginId: GITHUB_MANIFEST.id, localId: 'github' } } };
+    control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`,
+      sourceQualifiedId: `${source.pluginId}/${source.localId}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+      configuredAtMs: 1, configured: instance }));
+    const savedActions = await readTriageActionsForSurface({ v: 1 },
+      { catalog: createTestkitAccountKv().catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(TRIAGE_MANIFEST);
+    const occurrenceId = createPluginRuntimeOccurrenceId(manifest.id);
+    const definitions = createTargetActionInvocationRegistry({
+      actions: [{
+        pluginId: manifest.id, pluginVersion: manifest.version, localId: declaration.id, occurrenceId,
+        sourceCustody: { kind: 'development', registeredRootId: manifest.id },
+        definition: declaration, handler: async (input, context) => {
+          try {
+            const result = await registeredTriageActionHandler(declaration.id)(input, createAccountInvocationContext(context, { serverId, accountId }));
+            handlerResult = result;
+            return result;
+          }
+          catch (error) {
+            handlerError = error instanceof Error ? error.stack : String(error);
+            throw error;
+          }
+        },
+      }],
+      readCurrentPluginOccurrenceId: pluginId => pluginId === manifest.id ? occurrenceId : null,
+      readMachineLocalDatabaseAgentLevel: async () => undefined,
+      resolveAuthorizationFacts: ({ occurrenceId }) => ({
+        generation: { targetGeneration: occurrenceId, appliedGeneration: occurrenceId, desiredGeneration: occurrenceId },
+        resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
+      }),
+      resolveHostBinding: async action => ({
+        action, serviceBinding: createUnavailablePluginInvocationServiceBinding(action.occurrenceId, 'triage-test-binding'),
+      }),
+      createServices: seed => {
+        expect(seed.admittedRequesterAccountId).toBe(accountId);
+        const actions = createPluginInvocationActionsService({ seed,
+          actionExecutor: { ...nested, execute: (actionId, input, context) =>
+            nested.execute(actionId, input, nestedHost.resolveContext(context, actionId)),
+          },
+          async invokeContributedAction() { throw new Error('The Fix launches a built-in Session Action'); },
+        });
+        const pluginContext = {
+          signal: seed.signal, caller: seed.caller, accountScope: { serverId, accountId },
+          services: {
+            storage: { account: { collection: ({ id }: { id: string }) => id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID
+              ? collections.sourceInstances : id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks : collections.userMarks } },
+            targetedContributions: { observeForSelf: () => ({
+              readCurrent: async () => ({ contributions: [{
+                contributor: { pluginId: source.pluginId, contributionId: source.localId },
+                descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1, operations: { get: {} },
+              }] }), dispose() {},
+            }) },
+            actions: {
+              async executeAdmittedTargetedOperation(_operation: unknown, operand: unknown) {
+                expect(operand).toMatchObject({ instance, localRef });
+                return { kind: 'present', localRef, repository,
+                  locator: { v: 1, webUrl: 'https://github.com/octo/private-repo/issues/26' },
+                  snapshot: { v: 1, title: 'Private issue', scopeLabel: repository.repository,
+                    state: { presentation: 'active', nativeLabel: 'Open' }, facts: [] },
+                  viewer: { involvement: [] },
+                };
+              },
+              async execute(ref: string | { pluginId: string; localId: string }, value: JsonValue, options?: unknown) {
+                if (typeof ref !== 'string') {
+                  if (ref.localId === 'actions/read-v1') return { ...savedActions, actions: savedActions.actions.map(item => ({ ...item, profileId })) };
+                  return registeredTriageActionHandler(ref.localId)(value, pluginContext);
+                }
+                actionCalls.push(ref);
+                if (ref === 'projects.list') return { items: [{ projectKey: { id: 'private-repo' }, serverId,
+                  machineId: target.machineId, rootPath: workspace.directory, reachable: true, forge: repository,
+                  worktrees: [{ path: workspace.directory, branch: 'main', isMain: true, isCurrent: true }] }], truncated: false };
+                if (ref === 'agents.backends.list') return { defaultTargetKey: otherEngine, items: [{ targetKey: otherEngine,
+                  agentTarget: otherAgentTarget, label: 'Claude', enabled: true }] };
+                if (ref === 'sessions.spawn.profiles.list') return { items: [{ id: profileId, name: profile.name,
+                  preferredAgentTargetKey: otherEngine, placement: { fixed: target, directoryIntent: { kind: 'path', path: workspace.directory } },
+                  checkout: 'reuse_workspace' }], coverage: 'complete' };
+                if (ref === 'tasks.internal.create') return executeInternalTaskAction({
+                  actionId: ref, input: value, scope: { serverId, accountId }, port: taskPort,
+                  requireCurrent() {}, createId: () => 'assigned-task',
+                });
+                if (ref !== 'session.spawn_new' && ref !== 'session.message.send') throw new Error(`Unexpected Action: ${ref}`);
+                try {
+                  const result = await actions.execute(ref, value as Parameters<typeof actions.execute<typeof ref>>[1],
+                    options as Parameters<typeof actions.execute<typeof ref>>[2]);
+                  actionCalls.push({ ref, result });
+                  return result;
+                } catch (error) {
+                  actionCalls.push({ ref, error: error instanceof Error ? error.message : String(error), details: error });
+                  throw error;
+                }
+              },
+            },
+          },
+        } as unknown as PluginInvocationContext;
+        return pluginContext.services;
+      },
+    });
+    const loadedPlugin = {
+      pluginId: manifest.id,
+      pluginRootPath: `/plugins/${manifest.id}`,
+      manifestPath: `/plugins/${manifest.id}/.happier-plugin/plugin.json`,
+      daemonEntryPath: `/plugins/${manifest.id}/daemon.mjs`,
+      devDaemonEntryPath: null,
+      sourceSpec: { kind: 'path', locator: `/plugins/${manifest.id}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
+      manifest: normalizePluginManifestV2(manifest),
+    } satisfies LoadedPlugin;
+    const normalized = buildPluginContributionRegistry({ loadedPlugins: [loadedPlugin] });
+    const contributes = createResolvedContributionRegistry({
+      actions: normalized.actions.map(entry => ({ ...entry, provenance: 'external', source: { kind: entry.sourceSpec.kind } })),
+    });
+    const baseRuntime = createExternalActionRuntime();
+    const registry = {
+      ...baseRuntime, executionRealm: 'account' as const, contributes, declarationContributes: contributes,
+      targetActionInvocations: { ...baseRuntime.targetActionInvocations, ...definitions },
+      readPluginOccurrenceId: (pluginId: string) => pluginId === manifest.id ? occurrenceId : null,
+      resolveCurrentPluginExecutionOrigin: async (pluginId: string) => PluginMachineMaterializationExecutionOriginV1Schema.parse({
+        serverIdentityId, materializationRef: { pluginId, machineId: target.machineId, materializationId: 'triage-test-installation' },
+      }),
+      resolveCurrentPluginApprovalReplayPlacement: async () => target,
+    };
+    onTestFinished(async () => { definitions.dispose(); await baseRuntime.dispose(); });
+    const acquireRuntimeRegistryLease = async (): Promise<PluginRuntimeRegistryLease> => ({
+      registry, source: 'active', durableRevision: 1, release: async () => {},
+    });
+    const read = async (id: string) => id === artifactId ? stored : null;
+    const requestCurrentIntent = createTargetActionCurrentIntentAdapter({
+      read,
+      create: async request => {
+        questions.push(request);
+        stored = TargetActionApprovalRequestV1Schema.parse(request);
+        question.resolve();
+        return { artifactId };
+      },
+    });
+    const accountCurrentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+    const policy = { authority: 'account_automation', approvalProfileSource: 'trigger', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } as const;
+    const retained = origin === 'direct' ? await accepted(starter.definition,
+      resolveAutomationWorkflowOccurrenceSeed({
+        automationId, cause, openedEvidence: occurrence.payload, matchedPluginEvent: occurrence,
+      }), false, false, {
+        contributedActions: [actionDefinition], admission: { kind: 'trigger', workDepth: 0,
+          eventOccurrence: { event: occurrence.eventRef, payload: occurrence.payload },
+          admitLeaf: async () => { throw new Error('The starter has no Agent step'); },
+        },
+      }) : undefined;
+    const acceptedEnvelope = retained ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      acceptedSnapshot: { ...retained, origin: {
+        kind: 'direct', actionPolicy: policy,
+        actionRequestAttributionV1: {
+          requestRef: 'agent-rerun', requester: { serverId: serverIdentityId, accountId },
+          persona: { serverId: serverIdentityId, sessionId: 'requesting-agent-session' }, origin: null,
+        },
+      } },
+    })) : undefined;
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId: target.machineId,
+      origin: origin === 'direct' ? { kind: 'direct' } : { kind: 'automation', automationId, cause },
+      state: 'claimed', ...(acceptedEnvelope ? { acceptedEnvelope } : {}) });
+    const list = () => [actionDefinition];
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+      invokeContributedAction: createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease, requestCurrentIntent }),
+      approvalsGet: ({ artifactId }) => read(artifactId),
+      targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+        credentials: requester, acquireRuntimeRegistryLease,
+        isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
+          accountId, machineId: target.machineId, serverId,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId }),
+          resolveTarget: createDaemonExternalActionTargetResolver({ credentials: requester }),
+          isAccountCurrent: async () => true,
+          isAutomationRunCurrent: () => true,
+          listAccountApiTokens: async () => { throw new Error('Native requester has no API token'); },
+          isPluginInstalled: async pluginId => pluginId === manifest.id,
+          readWorkflowActionAdmission: createWorkflowActionAdmissionReader({ nativeAccountId: accountId, storage,
+            resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }) }),
+        }),
+        targetActionApprovals: {
+          targetActionApprovalsGet: ({ artifactId }) => read(artifactId),
+          targetActionApprovalsUpdate: async ({ request }) => {
+            stored = TargetActionApprovalRequestV1Schema.parse(request);
+            if (stored.status === 'executed' || stored.status === 'failed' || stored.status === 'rejected' || stored.status === 'outcome_unknown') {
+              settled.resolve(stored);
+            }
+            return { ok: true };
+          },
+        },
+      }),
+    });
+    const action = { executor, buildContext: async (params: Parameters<typeof buildWorkflowActionContext>[0]) => ({ ...buildWorkflowActionContext(params),
+      serverId, serverIdentityId, runtimeAccountId: accountId,
+      externalActionTarget: { kind: 'machine' as const, machineId: target.machineId,
+        project: { machineId: target.machineId, directory: workspace.directory } } }),
+      observeApproval: async () => {
+        held.resolve();
+        const receipt = await settled.promise;
+        return receipt.execution?.ok ? { ok: true as const, result: receipt.execution.result } :
+          { ok: false as const, errorCode: receipt.execution?.errorCode ?? 'approval_rejected', error: receipt.execution?.error ?? 'approval_rejected' };
+      },
+      observeRun: async () => { throw new Error('Triage starts a Session'); } };
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: requester.token, accountId, machineId: target.machineId, storage, onCommittedTransition: () => {},
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      resolveMaterializationHost: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === actionDefinition.id ? freezeWorkflowActionContractV1(actionDefinition) : null,
+      }, admitLeaf: async () => { throw new Error('The starter has no Agent step'); } }),
+      execution: { credentials: installed, serverId, serverIdentityId, action,
+        machineAdmissionTransport: async () => { throw new Error('The contributed Action owns a separate launch'); },
+        resolveExistingSessionConversation: async () => null,
+        detachedRun: { actionExecutor: executor, buildActionContext: action.buildContext },
+      },
+    });
+    const journey = inHome(() => coordinate({ runId, attempt: 0, expectedRevision: 0,
+      accountCurrentness, ...(origin === 'direct' ? { acceptedEnvelope } : {
+        automationId, causeWorkDepth: 0, automationCause: cause,
+        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: occurrence }),
+        triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+            eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+          definition: { v: 1, sourceInstanceId, displayLabel: 'GitHub assignment', filter: null,
+            maximumObservationAgeMs: 60_000, sourceConfig: {}, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+        })),
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: starter.definition, approvalProfileId: 'builtin:full-trust',
+          workspace: { directory: workspace.directory }, executionTarget: { kind: 'session' } } }),
+      }),
+    }));
+    await Promise.race([Promise.all([question.promise, held.promise]), journey.then(result => {
+      throw new Error(`The Run ended without a pending Fix question: ${JSON.stringify(result)}`);
+    })]);
+    expect(questions).toHaveLength(1);
+    expect(stored).toMatchObject({ status: 'open', qualifiedActionId: actionDefinition.id, executionOriginV1: { accountId } });
+    expect(launches).toEqual([]);
+    const replay = await inHome(() => executor.execute('approval.request.decide',
+      { artifactId, decision },
+      { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId, serverIdentityId }));
+    expect(replay, JSON.stringify({ replay, launches, fixInputs, handlerError, handlerResult, actionCalls })).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+    const finished = await journey;
+    expect(questions).toHaveLength(1);
+    if (decision === 'approve') {
+      expect(launches).toEqual([expect.objectContaining({ permissionMode: 'default', workspaceWrites: 'ask' })]);
+      expect(fixInputs).toEqual([expect.objectContaining({ sessionId: 'assigned-issue-fix', message: expect.stringMatching(/fix/i) })]);
+      expect(finished).toMatchObject({ state: 'succeeded' });
+    } else {
+      expect(launches).toEqual([]);
+      expect(fixInputs).toEqual([]);
+    }
   });
 
   it('reads Inbox decisions and exact Session helpers after pressing Run on a private morning brief', async () => {
@@ -7026,7 +7524,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       if (source === 'own saved Workflow') {
         await assertSpawned();
       } else {
-        await assertReadOnlyRefusal();
+        await assertReadOnlyRefusal(source === 'trigger set to Ask');
       }
       expect(approvalsCreate).not.toHaveBeenCalled();
     });

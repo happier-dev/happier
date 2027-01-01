@@ -288,6 +288,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'allowedTools'
   | 'unlistedTools'
   | 'workspaceWrites'
+  | 'workflowTriggerAsk'
   | 'nativeSandbox'
   | 'creationAuthorization'
   | 'callerInputConstraints'
@@ -1202,6 +1203,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.allowedTools !== undefined ? { allowedTools: [...params.allowedTools] } : {}),
     ...(params.unlistedTools !== undefined ? { unlistedTools: params.unlistedTools } : {}),
     ...(params.workspaceWrites !== undefined ? { workspaceWrites: params.workspaceWrites } : {}),
+    ...(params.workflowTriggerAsk ? { workflowTriggerAsk: params.workflowTriggerAsk } : {}),
     ...(params.nativeSandbox !== undefined ? { nativeSandbox: params.nativeSandbox } : {}),
     ...(typeof params.permissionModeUpdatedAt === 'number' && Number.isFinite(params.permissionModeUpdatedAt)
       ? { permissionModeUpdatedAt: params.permissionModeUpdatedAt }

@@ -95,6 +95,7 @@ import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/regist
 import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
 import { renderBundledDeclarationAsset } from '@/plugins/projection/registry/builtIn/declarationAssets';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
 import { executeSpawnSessionRequest, type ExecuteSpawnSessionRequestParams } from './executeSpawnSessionRequest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -174,6 +175,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { retainRestrictedSessionBirthCarrier } from '../sessionEncryption/restrictedSessionBirthCarrier';
 import { readRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
+import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, createRequesterSessionRuntimeContextResolver,
@@ -3800,6 +3802,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it.each([
     { definitionId: 'alpha', failure: null, earlyExit: false },
     { definitionId: 'beta', failure: null },
+    { definitionId: 'beta', failure: null, triggerAsk: 'off' },
+    { definitionId: 'beta', failure: null, triggerAsk: 'on' },
+    { definitionId: 'beta', failure: null, triggerAsk: 'read-only' },
+    { definitionId: 'beta', failure: null, triggerAsk: 'on', crash: 'cannot ask' },
+    { definitionId: 'beta', failure: null, triggerAsk: 'on', crash: 'can ask' },
+    ...(['seeded', 'retry'] as const).flatMap(callerStart =>
+      (['off', 'on'] as const).map(triggerAsk => ({ definitionId: 'beta' as const, failure: null, callerStart, triggerAsk }))),
     { definitionId: 'claude-action', failure: null },
     { definitionId: 'claude-action', failure: 'unknown_manifest_field' },
     { definitionId: 'claude-ui', failure: null },
@@ -3812,11 +3821,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
     { definitionId: 'alpha', failure: 'custody_mismatch' },
     { definitionId: 'alpha', failure: 'authority_refusal' },
     { definitionId: 'alpha', failure: null, earlyExit: true },
-  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence; early exit: $earlyExit; withdraw catalog: $withdrawCatalog)', async scenario => {
+  ] as const)('carries qualified $definitionId runner preparation through the real daemon route ($failure, $ordinaryPlacement; secret precedence: $secretPrecedence; early exit: $earlyExit; withdraw catalog: $withdrawCatalog; trigger Ask: $triggerAsk; caller $callerStart; crash: $crash)', async scenario => {
     const { definitionId, failure } = scenario;
     let catalogWithdrawn = false;
-    const lifecycleCase = 'earlyExit' in scenario;
-    const earlyExit = lifecycleCase && scenario.earlyExit;
+    const triggerCase = 'triggerAsk' in scenario;
+    const crash = 'crash' in scenario ? scenario.crash : undefined;
+    const canAskAfterCrash = crash === 'can ask';
+    const readOnlyAsk = triggerCase && scenario.triggerAsk === 'read-only';
+    const triggerAsks = triggerCase && scenario.triggerAsk !== 'off';
+    const permissionMode = readOnlyAsk || (!triggerCase && definitionId === 'alpha') ? 'read-only' : triggerCase ? 'default' : 'yolo';
+    const callerStart = 'callerStart' in scenario ? scenario.callerStart : undefined;
+    const lifecycleCase = 'earlyExit' in scenario || (triggerCase && !callerStart);
+    const earlyExit = 'earlyExit' in scenario && scenario.earlyExit;
     const ordinaryPlacement = 'ordinaryPlacement' in scenario ? scenario.ordinaryPlacement : undefined;
     const secretPrecedence = 'secretPrecedence' in scenario ? scenario.secretPrecedence : undefined;
     const secretSources = ['project', 'profile', 'invocation'] as const;
@@ -3864,8 +3880,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('Expected the admitted fixture Account');
     const rawSettings = { ...snapshot.settings };
+    if (canAskAfterCrash && fixtureCatalogRow?.status === 'ready') {
+      fixtureCatalogRow = { ...fixtureCatalogRow, record: AcpCatalogRecordV1Schema.parse({
+        ...fixtureCatalogRow.record, definitions: fixtureCatalogRow.record.definitions.map(definition =>
+          definition.id === definitionId ? { ...definition, runtime: { permissionModeMapping: { default: 'confirm' } } } : definition),
+      }) };
+    }
     setActiveAccountSettingsSnapshot({ ...snapshot, rawSettings, loadedAtMs: Date.now(),
-      settings: accountSettingsParse(rawSettings),
+      settings: accountSettingsParse(rawSettings), acpCatalog: fixtureCatalogRow,
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
         catalog: McpServerCatalogV1Schema.parse({ v: 1, servers: [], bindings: [] }) },
       promptLibraryCatalog: { status: 'ready', rows: PromptLibraryCatalogKeyV1Schema.options
@@ -3883,6 +3905,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     storage.runnerLaunches = [];
     let sessionId = 'cdf41qualified000000000001';
     let sessionRow: V2SessionByIdResponse['session'] = createSessionNotificationContextFixture(sessionId);
+    let callerCommitted = false;
     let earlyExitStartingAt: number | undefined;
     let bornStartingAt: number | undefined;
     let acceptedRunningAt: number | undefined;
@@ -3948,8 +3971,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const sessionAttachCleanupByKey: ExecuteSpawnSessionRequestParams['sessionAttachCleanupByKey'] = new Map();
     const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
     const exitSettlements: Promise<void>[] = [];
+    let onCrash: Parameters<typeof createOnChildExited>[0]['onUnexpectedExit'];
     const observeChildExit = createOnChildExited({ trackedSessionsByKey: trackedSessions, spawnResourceCleanupByKey,
       sessionAttachCleanupByKey, getApiMachineForSessions: () => null,
+      onUnexpectedExit: (tracked, exit) => onCrash?.(tracked, exit),
       ...(failure === 'unknown_manifest_field' ? {
         observeSessionScopeExit: async tracked => { daemon?.sessionLiveWorkProducer.notifySessionsEnded([tracked]); },
       } : {}) });
@@ -4145,6 +4170,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
         }
         if (parsedUrl.pathname === '/v1/sessions') {
           sessionRow = createFixturePlainSession(body, sessionId, sessionRow);
+          if (callerStart) {
+            sessionRow = { ...sessionRow, runtimeActivityRevision: 0, runtimeActivityState: 'unknown',
+              runtimeActivityActiveCount: 0, runtimeActivityObservedAt: null };
+            callerCommitted = true;
+          }
           if (lifecycleCase && !earlyExit) {
             const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(sessionRow.ownerMetadata);
             if (owner.t === 'plain' && owner.v.runtime?.lifecycleState === 'starting') {
@@ -4162,7 +4192,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
           }
           return fixturePlainSessionBirthResponse(sessionRow, config);
         }
-        if (parsedUrl.pathname === '/v2/sessions/lookup-by-tags') return homeResponse({ sessions: [] });
+        if (parsedUrl.pathname === '/v2/sessions/lookup-by-tags') {
+          return homeResponse({ sessions: callerCommitted ? [sessionRow] : [] });
+        }
         if (parsedUrl.pathname === '/v1/machines/df38-machine/admission/verify') return machineAdmissionResponse(body, installation);
         if (parsedUrl.pathname === '/v1/account/project-rows/list') {
           const request = ProjectAccountRowListRequestV1Schema.parse(body);
@@ -4244,20 +4276,25 @@ describe('Custom ACP fresh daemon launch composition', () => {
           import { writeFileSync } from 'node:fs';
           import { createHash } from 'node:crypto';
           let buffer = '';
+          let currentModeId = 'write';
           process.stdin.on('data', chunk => {
             buffer += chunk;
             const lines = buffer.split('\\n'); buffer = lines.pop();
             for (const line of lines) {
               if (!line.trim()) continue;
               const request = JSON.parse(line);
+              if (request.method === 'session/set_mode') currentModeId = request.params.modeId;
               if (request.method === 'session/set_model') {
                 writeFileSync(${JSON.stringify(observedPath)}, JSON.stringify({ definitionId: process.env.DF38_SELECTION,
-                  agentTargetKey: process.env.DF41_TARGET_KEY, pid: process.pid, request,
+                  agentTargetKey: process.env.DF41_TARGET_KEY, pid: process.pid, request, currentModeId,
                   secretSha256: createHash('sha256').update(process.env.TOKEN ?? '').digest('hex') }));
                 process.exit(0);
               }
               const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] }
-                : request.method === 'session/new' ? { sessionId: 'df41-vendor', models: { currentModelId: 'other', availableModels: [{ modelId: 'ollama/qwen2.5:3b', name: 'Qwen' }] } }
+                : request.method === 'session/new' ? { sessionId: 'df41-vendor',
+                    ...(${canAskAfterCrash} ? { modes: { currentModeId, availableModes: ['write', 'confirm']
+                      .map(id => ({ id, name: id })) } } : {}),
+                    models: { currentModelId: 'other', availableModels: [{ modelId: 'ollama/qwen2.5:3b', name: 'Qwen' }] } }
                 : {};
               if (request.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
             }
@@ -4277,7 +4314,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
         let runnerPublicationCurrent: boolean | undefined;
         let runnerCompletion: Promise<void> | undefined;
         const observingNativeOpen = createDeferred<void>();
-        storage.runnerSpawn = (args, environment) => {
+        let attempts = 0;
+        let trackedAsk: true | undefined;
+        const runChild: NonNullable<typeof storage.runnerSpawn> = (args, environment) => {
+          const crashBeforeOpen = crash && ++attempts === 1;
           // The OS adapter runs the child in this worker. All argv, environment,
           // tracked registration, markers and private authority come from the
           // production spawn and webhook producers, never a fixture reassembly.
@@ -4286,7 +4326,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           child.kill = () => true;
           if (failure === 'unknown_manifest_field') child.stderr = new PassThrough();
           runnerCompletion = Promise.resolve().then(async () => {
-            let code = earlyExit ? 17 : 0;
+            let code: number | null = earlyExit ? 17 : 0;
+            let signal: NodeJS.Signals | null = null;
             try {
               // Match the canonical Session-host harness: initialized runner
               // reporting follows tracked registration and accepted custody.
@@ -4301,7 +4342,22 @@ describe('Custom ACP fresh daemon launch composition', () => {
                 throw new Error('Real spawn marker was not accepted');
               }
               if (earlyExit) return;
-              for (const [key, value] of Object.entries(environment)) vi.stubEnv(key, value);
+              trackedAsk = tracked.spawnOptions?.workflowTriggerAsk;
+              if (crashBeforeOpen) {
+                const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(sessionRow.ownerMetadata);
+                if (owner.t !== 'plain') throw new Error('Expected the born Plain Session');
+                const metadata = projectSessionOwnerCompatibilityViewV1({
+                  sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(sessionRow.metadata!)), ownerMetadata: owner.v });
+                await onHappySessionWebhook(sessionId, { ...metadata, path: storage.home, host: 'fixture',
+                  version: 'test', os: 'linux', hostPid: process.pid, startedBy: 'daemon', happyHomeDir: storage.home },
+                undefined, undefined, tracked.trackingKey);
+                code = null;
+                signal = 'SIGKILL';
+                return;
+              }
+              for (const [key, value] of Object.entries(environment)) {
+                if (!triggerCase || key !== 'HAPPIER_SESSION_WORKFLOW_TRIGGER_ASK') vi.stubEnv(key, value);
+              }
               const command = args[0];
               if (!command) throw new Error('Real spawn produced no Agent command');
               if (builtInClaude) {
@@ -4351,7 +4407,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
               runnerPublicationCurrent = pluginReloadController.isRuntimeRegistryCurrent(runtime.registry);
               const handler = await requireCatalogEntry(command).getCliCommandHandler!();
               fatal.mockClear();
-              if (ordinaryPlacement) {
+              if (triggerCase) {
+                try {
+                  await runInHostedSessionScope({ environment }, () => handler({ args, rawArgv: ['happier', ...args], terminalRuntime: null }));
+                } catch (error) {
+                  if (!(error instanceof Error) || error.message !== 'df41-child-exit') throw error;
+                }
+              } else if (ordinaryPlacement) {
                 try { await handler({ args, rawArgv: ['happier', ...args], terminalRuntime: null }); }
                 catch (error) { if (!(error instanceof Error) || error.message !== 'df41-child-exit') throw error; }
               } else await expect(handler({ args, rawArgv: ['happier', ...args], terminalRuntime: null })).rejects.toThrow('df41-child-exit');
@@ -4366,12 +4428,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
               storage.runnerExited = true;
               if (child) {
                 child.exitCode = code;
-                child.emit('exit', code, null);
+                child.emit('exit', code, signal);
               }
             }
           });
           return child;
         };
+        storage.runnerSpawn = runChild;
         const spawnInput = { ...params(builtInClaude ? 'alpha' : definitionId, async () => {
           const bootstrapDir = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
           const files = await readdir(bootstrapDir);
@@ -4381,16 +4444,20 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (builtInClaude) expect(bootstrap.descriptor.agentId).toBe('claude');
           else expect(bootstrap.launch?.runtimeDescriptorV1.agent.definitionId).toBe(definitionId);
           return true;
-        }), api: spawnApi, ...(lifecycleCase ? { machineId: 'df38-machine' } : {}) };
+        }), api: spawnApi, ...(lifecycleCase || callerStart ? { machineId: 'df38-machine' } : {}) };
         // Fresh daemon startup is correlated by the request's existing nonce;
         // the real marker owner requires it when adopting a PID placeholder.
         spawnInput.options.spawnNonce = `df41-${definitionId}-launch`;
         // The Home-issued birth authorization makes the real daemon create
         // owner commit the Session before the wrapped runner attaches to it.
-        spawnInput.options.creationAuthorization = { token: 'df42-home-create-authorization' };
+        if (!callerStart) spawnInput.options.creationAuthorization = { token: 'df42-home-create-authorization' };
         // Restricted runners deliberately cannot read hosting Account defaults.
         // The public spawn request carries the user's admitted permission intent.
-        spawnInput.options.permissionMode = definitionId === 'alpha' ? 'read-only' : 'yolo';
+        spawnInput.options.permissionMode = permissionMode;
+        if (triggerAsks) {
+          spawnInput.options.workflowTriggerAsk = true;
+          spawnInput.options.workspaceWrites = 'ask';
+        }
         const admittedTarget = AgentExecutionTargetV1Schema.parse(builtInClaude
           ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }
           : { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId });
@@ -4417,17 +4484,80 @@ describe('Custom ACP fresh daemon launch composition', () => {
           agentTargetKey: buildBackendTargetKeyV2(admittedTarget),
           providerConnectionId: null, modelId: builtInClaude ? 'claude-haiku-4-5' : 'ollama/qwen2.5:3b' } });
         let result: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
-        const spawnSession = async (options: typeof spawnInput.options) => {
-          result = await executeSpawnSessionRequest({ ...spawnInput, options: { ...spawnInput.options, ...options },
+        const execute = async (options: typeof spawnInput.options) => {
+          return await executeSpawnSessionRequest({ ...spawnInput, options,
             trackedSessionsByKey: trackedSessions, spawnAwaiterByKey, spawnResultResolverByKey, spawnWebhookTimeoutByKey,
             spawnResourceCleanupByKey, sessionAttachCleanupByKey, deviceLocalSecretStorage, onChildExited,
             ...(requester ? { requesterSessionRuntimeContext: requester,
               activateSessionPurposeBindings: requester.activateSessionPurposeBindings } : {}),
             processEnv: daemonEnvironment, resolveCanonicalTrackedSessionId: trackingKey => trackedSessions.get(trackingKey)?.happySessionId ?? '' });
+        };
+        const spawnSession = async (options: typeof spawnInput.options) => {
+          result = await execute({ ...spawnInput.options, ...options });
           return result;
         };
+        const replacement = Promise.withResolvers<Awaited<ReturnType<typeof execute>>>();
+        if (crash) {
+          const respawn = createSessionRunnerRespawnManager({
+            enabled: true, maxRestarts: 1, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
+            isSessionAlreadyRunning: () => trackedSessionForSingleSessionProcess(trackedSessions, storage.runnerWrapperPid) !== undefined,
+            logDebug: () => {}, logWarn: () => {},
+            spawnSession: async options => {
+              storage.runnerWrapperPid++;
+              storage.runnerExited = false;
+              storage.runnerSpawn = runChild;
+              try {
+                const restarted = await execute({ ...options, beforeSessionRunnerLaunch: async () => {
+                  if (await options.beforeSessionRunnerLaunch?.() === false) return false;
+                  return await spawnInput.options.beforeSessionRunnerLaunch!();
+                } });
+                await runnerCompletion;
+                replacement.resolve(restarted);
+                return restarted;
+              } catch (error) {
+                replacement.reject(error);
+                throw error;
+              }
+            },
+            onRespawnTerminal: ({ reason }) => replacement.reject(new Error(reason)),
+          });
+          onCrash = (tracked, exit) => {
+            if (exit.signal !== 'SIGKILL') return;
+            expect(respawn.handleUnexpectedExit(tracked, exit)).toBe('scheduled');
+          };
+        }
         const manifestFailure: { action?: ReturnType<typeof settleActionOutput> } = {};
-        if (failure === 'unknown_manifest_field') {
+        if (callerStart) {
+          const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'df38-owner', creationKey: 'trigger-ask' });
+          const sessionCreationCorrespondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+            execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
+            organization: { folderId: null, tagIds: [] }, agentTarget: admittedTarget,
+            modelSelection: spawnInput.options.modelSelection, profileId: null, requestedPermissionMode: 'default', agentModeId: null,
+            configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+            terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+          } });
+          const start = (deferLaunch: boolean) => createSpawnedSession({
+            credentials: installedCredentials, serverIdentityId: 'srv_df38_owner', machineId: 'df38-machine',
+            directory: storage.home, accountSettings: rawSettings, agentTarget: admittedTarget,
+            spawnNonce: spawnInput.options.spawnNonce,
+            sessionCreationTag, sessionCreationCorrespondence,
+            permissionMode: 'default', modelSelection: spawnInput.options.modelSelection,
+            ...(triggerAsks ? { workflowTriggerAsk: true, workspaceWrites: 'ask' } : {}),
+            deferLaunch,
+            beforeLaunch: async birth => {
+              expect(callerCommitted).toBe(true);
+              expect(birth).toMatchObject({ sessionId, disposition: callerStart === 'retry' && !deferLaunch ? 'rejoined' : 'created' });
+            },
+            directTransport: { resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }), spawn: request => {
+              expect(request).toMatchObject({ existingSessionId: sessionId, freshSessionCreation: callerStart === 'seeded' });
+              return spawnSession(request);
+            } },
+          });
+          if (callerStart === 'retry') await start(true);
+          try { await start(false); } catch (error) {
+            if (result?.type !== 'error') throw error;
+          }
+        } else if (failure === 'unknown_manifest_field') {
           const activeDaemon = daemon;
           const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home',
             spawnSession: async () => await spawnSession(spawnInput.options),
@@ -4459,7 +4589,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             result: { type: 'error', sessionId } } });
           if (settlement.kind !== 'found') throw new Error('Expected the observed Session startup result');
           manifestFailure.action = settleActionOutput('session.spawn_new', completeSpawnActionResult(settlement.operation.result));
-        } else if (failure || earlyExit) await spawnSession(spawnInput.options);
+        } else if (failure || earlyExit || triggerCase) await spawnSession(spawnInput.options);
         else {
           const handler = createSpawnNewSessionLifecycleActionHandler({ serverId: 'df38-home', spawnSession });
           const deps = createCliActionDeps({ token: storage.credentials.token, credentials: storage.credentials,
@@ -4483,6 +4613,25 @@ describe('Custom ACP fresh daemon launch composition', () => {
           expect(result, JSON.stringify(action)).toBeDefined();
         }
         await runnerCompletion;
+        if (crash) {
+          expect(runnerFailure).toBeUndefined();
+          expect(result).toMatchObject({ type: 'success', sessionId });
+          await Promise.all(exitSettlements);
+          const restarted = await replacement.promise;
+          expect(restarted, JSON.stringify({ restarted, home: homeObservations.slice(-20), attempts,
+            errors: debug.mock.calls.filter(([message]) => String(message).includes('Failed to spawn'))
+              .map(([message, cause]) => [message, cause instanceof Error ? cause.stack : cause]) }))
+            .toMatchObject({ type: 'success', sessionId });
+          expect(attempts).toBe(2);
+          const observed = await readFile(observedPath, 'utf8').then(value => JSON.parse(value), () => null);
+          if (canAskAfterCrash) expect(observed).toMatchObject({ currentModeId: 'confirm' });
+          else {
+            expect(runnerFailure).toMatchObject({ code: 'acp_permission_intent_unsupported' });
+            expect(observed).toBeNull();
+          }
+          expect(trackedAsk).toBe(true);
+          return;
+        }
         storage.runnerSpawn = null;
         if (earlyExit) {
           expect(runnerFailure).toBeUndefined();
@@ -4499,6 +4648,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
           operation: 'plugin_exec.resolved_agent_launch.authorize_v1', status: 200, ok: true,
         });
         const observed = await readFile(observedPath, 'utf8').catch(() => null);
+        if (callerStart) {
+          expect(homeObservations.filter(({ method, path }) => method === 'POST' && path === '/v1/sessions'))
+            .toHaveLength(1);
+        }
+        if (triggerAsks) {
+          if (!callerStart) expect(bornStartingAt, 'The daemon committed the Session before native opening').toEqual(expect.any(Number));
+          expect(runnerFailure).toMatchObject({ code: 'acp_permission_intent_unsupported' });
+          expect(observed).toBeNull();
+          expect(trackedAsk).toBe(true);
+          return;
+        }
         if (failure === 'unknown_manifest_field') {
           const code = 'plugin_services_retained_managed_dependency_unavailable';
           const cause = { code: 'plugin_manifest_invalid', stage: 'retained_agent_services' };
@@ -4585,7 +4745,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           expect(SessionCreationCorrespondenceV1Schema.parse(producedMetadata.sessionCreationCorrespondenceV1)
             .recipe.requestedPermissionMode).toBe('yolo');
         } else expect(readPermissionModeIntentFromMetadata(producedMetadata), 'Session startup must preserve the admitted permission intent')
-          .toMatchObject({ permissionMode: definitionId === 'alpha' ? 'read-only' : 'yolo' });
+          .toMatchObject({ permissionMode });
         if (ordinaryPlacement === 'unassociated') expect(readPermissionModeIntentFromMetadata(producedMetadata)?.permissionMode)
           .toBe(previewed?.mode);
         expect(Number.isSafeInteger(firstModel.pid) && firstModel.pid > 0).toBe(true);

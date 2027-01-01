@@ -2990,6 +2990,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const triggerPolicy = previousOrigin?.actionPolicy && (previousSource === 'trigger' || previousSource === 'outside_start')
         && (!agentEditedSteps || isExternalRestrictedApprovalProfileIdV1(previousOrigin.actionPolicy.approvalProfileId))
         ? previousOrigin.actionPolicy : undefined;
+      const triggerAsks = args.context.workflowTriggerAsk === true || (!authenticatedStarter && previousOrigin?.triggerAsks === true);
       const { approvalProfileId } = triggerPolicy ?? args.context;
       const approvalProfileSource = triggerPolicy ? previousSource : args.context.workflowApprovalProfileSource;
       const approvalProfileTeamOrGroupDerived = triggerPolicy ? undefined : args.context.approvalProfileTeamOrGroupDerived;
@@ -2998,7 +2999,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter, executionRunStarter: _priorRunStarter,
           startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
-          reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
+          reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, triggerAsks: _priorTriggerAsks, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
@@ -3006,6 +3007,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         replaySnapshot = { ...base, ...(replacementTarget ? {
           machineId: preparedWorkspace.workspaceTarget.project.machineId, workspaceTarget: preparedWorkspace.workspaceTarget,
         } : {}), origin: { ...origin,
+          ...(triggerAsks ? { triggerAsks: true as const } : {}),
           ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
@@ -3057,6 +3059,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(newSessionPlacement ? { newSessionPlacement } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(triggerAsks ? { triggerAsks: true as const } : {}),
           ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),

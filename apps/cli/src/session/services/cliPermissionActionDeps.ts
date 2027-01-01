@@ -1,3 +1,4 @@
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliActionDepsParams, PendingAgentRequestKind } from '../actions/cliActionDeps/types';
 import { SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
@@ -120,7 +121,7 @@ function isKnownCompletedRequestId(params: Readonly<{
 }
 export function createCliPermissionActionDeps(
   params: CliActionDepsParams,
-  { callSessionActionRpc, readSessionActionRpcOrigin, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
+  { callSessionActionRpc, readSessionActionRpcOrigin, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome, readWorkspaceWriteRoleLayers }: Readonly<{
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
@@ -140,6 +141,9 @@ export function createCliPermissionActionDeps(
     resumeRequest?: SessionResumeRequestV1;
   }>) => Promise<InactiveSessionResumeResult>;
     withProjectHome: <T>(operation: () => Promise<T>) => Promise<T>;
+    readWorkspaceWriteRoleLayers?: (
+      roleId: string, signal?: AbortSignal,
+    ) => ReturnType<NonNullable<Parameters<typeof import('./setSessionPermissionMode')['setSessionPermissionMode']>[0]['readOwnerRoleLayers']>>;
   }>,
 ): PermissionActionDeps {
   return {
@@ -491,12 +495,17 @@ export function createCliPermissionActionDeps(
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       const { setSessionPermissionMode } = await import("@/session/services/setSessionPermissionMode");
+      const ownerIsPresent = context && !context.agentAuthoredContent && !context.requesterAppSessionAccess
+        && (isPresentUserHostInvocation(context)
+          || isHomeAdmittedPresentUserHostInvocation(context, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1));
       const mutate = () => setSessionPermissionMode({
         credentials,
         idOrPrefix: sessionId,
         permissionMode: parsed as PermissionIntent,
         ...(embedCredentials ? { expectedSessionId: sessionId } : {}),
         updatedAt,
+        ...(ownerIsPresent ? { readOwnerRoleLayers: async (roleId: string) =>
+          await readWorkspaceWriteRoleLayers?.(roleId, context?.signal) ?? null } : {}),
         ...(callerInputConstraints ? { callerInputConstraints } : {}),
         ...(externalRequest ? { resolveAuthorizationHeaders } : {}),
       });

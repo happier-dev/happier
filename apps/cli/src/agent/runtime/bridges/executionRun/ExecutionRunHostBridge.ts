@@ -391,6 +391,7 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   backendTarget?: BackendTargetRefV1;
   permissionMode: string;
   workspaceWrites?: RoleWorkspaceWritesV1;
+  workflowTriggerAsk?: true;
   modelId?: string;
   modelSelection?: PersonalSessionModelRef;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
@@ -2963,6 +2964,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       runnerAgentTarget: opts.runnerAgentTarget,
       permissionMode: opts.permissionMode,
       workspaceWrites: opts.workspaceWrites,
+      workflowTriggerAsk: opts.workflowTriggerAsk,
       ...(opts.reviewVerification ? { reviewVerification: opts.reviewVerification } : {}),
       ...(opts.causalPermissionAuthority
         ? { causalPermissionAuthority: opts.causalPermissionAuthority }

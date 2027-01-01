@@ -519,6 +519,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                       purpose: 'invocation' as const, runId: origin.caller.runId, invocationRecordId: origin.workflowInvocationRecordId,
                     } }) } : {}),
               ...workflowRequester?.context,
+              ...(origin.caller.kind === 'plugin' && origin.workflowTriggerAsk ? { workflowTriggerAsk: true as const } : {}),
               actionRequestId: origin.requestId,
               ...workflowStepSecrets,
               recordOperationCredentialUse,

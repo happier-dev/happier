@@ -7579,11 +7579,13 @@ class Sync {
         serverId?: string | null;
         accountLifetime?: ServerAccountScopeLifetime;
         shouldPublishPermissionIntent?: () => boolean;
+        metadataPostprocess?: (metadata: Metadata) => Metadata;
     }): Promise<void> {
         await publishPermissionModeToMetadataEngine({
             sessionId: params.sessionId,
             permissionMode: params.permissionMode,
             permissionModeUpdatedAt: params.permissionModeUpdatedAt,
+            metadataPostprocess: params.metadataPostprocess,
             updateSessionMetadataWithRetry: (sessionId, updater) => this.patchSessionMetadataWithRetry(sessionId, updater, {
                 ...(params.serverId ? { serverId: params.serverId } : {}),
                 ...(params.accountLifetime ? { accountLifetime: params.accountLifetime } : {}),

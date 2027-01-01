@@ -291,6 +291,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     permissionMode: string;
     workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     start: ExecutionRunBackendStartContext;
     causalPermissionAuthority?: CreateCliExecutionRunBackendParams['causalPermissionAuthority'];
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
@@ -738,6 +739,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
                 onToolNormalizationSource: params.onToolNormalizationSource,
+                workflowTriggerAsk: params.workflowTriggerAsk,
                 runId,
                 signal,
                 services: bound.services,
@@ -1144,6 +1146,7 @@ export function createNativeAgentInvocationContext(params: Readonly<{
     signal: AbortSignal;
     services: PluginServices;
     invokedAtMs: number;
+    workflowTriggerAsk?: true;
     protocolOptions?: Pick<
         Parameters<typeof createPublicAcpRuntimeProtocols>[0],
         'resolveHostLaunch' | 'transformAgentRequest' | 'runtimeDefinition' | 'readOnlyPermissionModeConfigOptionId'
@@ -1196,6 +1199,7 @@ export function createNativeAgentInvocationContext(params: Readonly<{
             agentId: params.lease.agentId,
             signal: params.signal,
             isCurrent: params.lease.isCurrent,
+            workflowTriggerAsk: params.workflowTriggerAsk,
             services,
             nativeLaunch,
             executionRunInputFiles: params.executionRunServices?.inputFiles,
@@ -2048,11 +2052,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ? (executionRunContextLease = { ...sessionLease, context: createNativeAgentInvocationContext({
                         lease: params.lease, onToolNormalizationSource: params.options.onToolNormalizationSource,
                         runId, signal: sessionLease.context.signal, services: sessionLease.context.services,
+                        workflowTriggerAsk: params.options.workflowTriggerAsk,
                         invokedAtMs: sessionLease.context.invokedAtMs,
                     }) }).context
                 : createNativeAgentInvocationContext({
                     lease: params.lease,
                     onToolNormalizationSource: params.options.onToolNormalizationSource,
+                    workflowTriggerAsk: params.options.workflowTriggerAsk,
                     runId,
                     signal,
                     services: params.bindInvocationServices

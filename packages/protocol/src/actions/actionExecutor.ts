@@ -150,7 +150,7 @@ import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1, bindPreparedApprovalExecutionOriginInputV1 } from './executor/approvalOrigins.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 import { materializeSessionCreationActionInput, buildSessionSpawnNewArgs, readCapturedSessionModel, readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, sameSessionCreationDirectoryApproval, selectsNewSessionProject } from './executor/sessionSpawn.js';
-import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from './approvalProfiles.js';
+import { getBuiltInApprovalProfileV1, resolveProfiledActionsSettingsV1, workflowTriggerRequiresAskV1, type BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { parseActionSurfaceKey, isAgentCaller, normalizeActionCallerContext, sessionBirthCallerFailure, createPermissionPolicyResult, causalPermissionAuthorityFailure, resolveAgentEffectivePermission, assertAgentPermission, resolveSessionMessageSendAdmission, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from './executor/callerContext.js';
 import type { SessionMessageSendAdmission } from './executor/callerContext.js';
@@ -3272,6 +3272,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { actionRequestAttributionV1: origin.data.actionRequestAttributionV1 } : {}),
       ...(origin?.success && origin.data.callerSurface ? { callerSurface: origin.data.callerSurface } : {}),
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),
+      ...(liveWorkflowContext?.workflowTriggerAsk || retainedPluginContext?.context.workflowTriggerAsk
+        || (origin?.success && origin.data.caller.kind === 'plugin' && origin.data.workflowTriggerAsk)
+        || (!liveWorkflowContext && origin?.success && origin.data.caller.kind === 'workflowRun' && workflowTriggerRequiresAskV1(origin.data))
+        ? { workflowTriggerAsk: true } : {}),
       ...(origin?.success && origin.data.approvalProfileTeamOrGroupDerived !== undefined
         ? { approvalProfileTeamOrGroupDerived: origin.data.approvalProfileTeamOrGroupDerived } : {}),
       ...(scopedRequesterSessionStart && origin?.success && origin.data.agentStartWorkDepth !== undefined
@@ -4195,6 +4199,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         } else if (prepare) {
           const prepared = await prepareSessionStartActionInvocationV1(prepare, input, ctx, deps, startDocuments);
           if (!carriesWorkflowSessionStart) applyStartInput(prepared.input);
+          else if (ctx.workflowTriggerAsk) {
+            const { permissionMode, agentModeId, configuration } = prepared.input;
+            applyStartInput({ ...input, permissionMode, agentModeId, configuration });
+          }
           ctx = prepared.context;
         }
       } catch (error) {
@@ -5320,6 +5328,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const { acceptedStep, ...agentStartContext } = accepted;
         ctx = { ...ctx, ...acceptedStep, agentStartContext };
       }
+    }
+    if (ctx.workflowTriggerAsk) {
+      ctx = { ...ctx, agentStartWorkspaceWrites: resolveWorkspaceWritesV1(ctx.agentStartWorkspaceWrites, 'ask') };
     }
     // A Workflow step's start was admitted with its Run; the limits that Run was started under still hold.
     const stepLimits = admittedStart && ctx.actionCaller?.kind === 'workflowRun'
