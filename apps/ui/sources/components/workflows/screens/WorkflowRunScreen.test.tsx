@@ -124,6 +124,9 @@ import { WorkflowInvocationDetail } from '../run/WorkflowInvocationDetail';
 import { WorkflowReviewCard } from '../run/WorkflowReviewCard';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { findWorkflowBlock, rewriteWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
@@ -6003,6 +6006,74 @@ describe('WorkflowRunScreen', () => {
         });
         expect(readWorkflowReviewedRunSeed(route.params.reviewedRunSeedId)).toBeNull();
         expect(actionTransport.mock.calls.some(([id]) => id === 'workflow.definition.create')).toBe(false);
+    });
+
+    it('opens a reusable Workflow draft without the Run’s delivery destinations', async () => {
+        platformViewport.width = 1440;
+        const notify = (id: string, place?: string) => ({
+            kind: 'action' as const, id, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+            input: {
+                message: { kind: 'literal' as const, value: 'Work complete' },
+                ...(place === undefined
+                    ? { channels: { kind: 'literal' as const, value: [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID] } }
+                    : { channelDestinations: { kind: 'literal' as const, value: [{
+                        channelId: 'example.mail/mail', destination: { connectionId: 'office', endpoint: { kind: 'provider', externalId: place } },
+                    }] } }),
+            },
+        });
+        const defaults = {
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+                providerConnectionId: null, modelId: 'review-model' } },
+        };
+        const input = {
+            ...DEFINITION, defaults, inputs: [{ name: 'topic', valueType: 'string' as const, required: true }],
+        };
+        const withNotifications = (places: readonly [string, string, string] | undefined) => createWorkflowDefinitionFixture({
+            ...input,
+            blocks: [
+                ...input.blocks,
+                notify('root-update', places?.[0]),
+                { kind: 'group', id: 'updates', body: [notify('group-update', places?.[1])] },
+            ],
+            alwaysAtEnd: [{
+                ...notify('final-update', places?.[2]), execution: { approvalProfileId: 'approved-profile' },
+            }],
+        });
+        const original = withNotifications(['first', 'second', 'third']);
+        const screen = await renderRunScreen({ definition: original,
+            acceptedContext: { ...ACCEPTED_CONTEXT, metadata: { title: 'Release notes' }, inputs: { topic: 'Changes' } } });
+        const opened = requireDefined(readContentProps()?.definition ?? undefined, 'Expected the finished Run definition');
+        expect(findWorkflowBlock(opened, 'root-update')).toMatchObject(notify('root-update', 'first'));
+        expect(findWorkflowBlock(opened, 'group-update')).toMatchObject(notify('group-update', 'second'));
+        expect(findWorkflowBlock(opened, 'final-update')).toMatchObject(notify('final-update', 'third'));
+
+        await screen.pressByTestIdAsync('workflow-run-save-as-workflow');
+        const route = fixtureRecord(routerSpy.push.mock.calls.at(-1)?.[0]);
+        const reviewedRunSeedId = fixtureRecord(route.params).reviewedRunSeedId;
+        if (typeof reviewedRunSeedId !== 'string') throw new Error('Expected the unsaved draft route');
+        expect(readWorkflowReviewedRunSeed(reviewedRunSeedId)).toMatchObject({
+            sourceRunId: routeState.runId, inputs: { topic: 'Changes' },
+        });
+
+        await openEditorAfterRouteHydration(screen, { kind: 'new', reviewedRunSeedId });
+        const { version: _version, ...expected } = rewriteWorkflowBlocks(opened, block => {
+            if (block.kind === 'step' && block.id === 'analyze') {
+                return { ...block, execution: { ...block.execution, executionTarget: ACCEPTED_CONTEXT.executionTarget } };
+            }
+            if (block.kind !== 'action' || block.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID) return block;
+            if (block.id === 'final-update' && block.execution) {
+                const { approvalProfileId: _approval, ...execution } = block.execution;
+                return { ...block, execution, input: notify(block.id).input };
+            }
+            return { ...block, input: notify(block.id).input };
+        });
+        const { draftId: _draftId, name, ...actual } = screen.findByType(WorkflowEditorBody).props.draftStore.get();
+        expect(name).toBe('Release notes');
+        expect(actual).toEqual(expected);
+
+        await screen.update(createRunScreenElement());
+        await vi.waitFor(() => expect(readContentProps()?.definition).toEqual(opened));
     });
 
     it('runs a reopened Workflow saved from a completed composed Review', async () => {

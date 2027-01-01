@@ -18,7 +18,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 
 import { workflowDefinitionPromptTitle } from './workflowBlockLabel';
 import { buildWorkflowReviewRecipe } from './workflowReviewRecipe';
-import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
+import { prepareWorkflowRunStartV1, projectPrivateWorkflowCopyV1 } from '@happier-dev/protocol/workflows';
 
 /**
  * An unsaved authored copy reviewed from a Run, for saving or fresh recovery.
@@ -92,13 +92,16 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
 
 /** Saving a composed Review authors a fresh Review start. Run recovery uses the accepted graph. */
 export function buildWorkflowSaveFromRunSeed(params: Parameters<typeof buildWorkflowReviewedRunSeed>[0]): WorkflowReviewedRunSeed {
-    const seed = buildWorkflowReviewedRunSeed(params);
+    const { captureProvenance: _capture, sessionCaptureProvenance: _session, ...seed } = buildWorkflowReviewedRunSeed(params);
+    const copy = (content: Pick<WorkflowReviewedRunSeed, 'definition' | 'inputs'>): WorkflowReviewedRunSeed => ({
+        ...seed, ...projectPrivateWorkflowCopyV1({ content, acceptedContext: params.acceptedContext }),
+    });
     const prepare = seed.definition.blocks[0];
-    if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return seed;
+    if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return copy(seed);
     const reviewInput = prepare.input.reviewInput;
-    if (reviewInput?.kind !== 'input' || reviewInput.path?.length) return seed;
+    if (reviewInput?.kind !== 'input' || reviewInput.path?.length) return copy(seed);
     const parsed = ReviewStartInputSchema.safeParse(decodeLegacyReviewStartInput(seed.inputs[reviewInput.name]));
-    if (!parsed.success) return seed;
+    if (!parsed.success) return copy(seed);
 
     const { reviewRound: _round, reviewReviewerId: _reviewer, reviewRoundSettlement: _settlement,
         reviewRetryFromRunId: _retry, comparisonId, ...review } = parsed.data;
@@ -106,7 +109,7 @@ export function buildWorkflowSaveFromRunSeed(params: Parameters<typeof buildWork
     const recipe = buildWorkflowReviewRecipe({ ...review,
         ...(comparisonId !== undefined && (review.source === undefined || prepare.input.comparison === undefined) ? { comparisonId } : {}),
     });
-    return { ...seed, ...recipe };
+    return copy(recipe);
 }
 
 const WORKFLOW_REVIEWED_RUN_SEED_KIND = 'happier.workflow-reviewed-run-seed.v1' as const;

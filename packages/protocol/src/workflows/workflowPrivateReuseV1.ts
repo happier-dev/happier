@@ -1,4 +1,5 @@
 import { findActionSpec, isActionEffectHookableV1, listActionSpecMcpToolBindings } from '../actions/actionSpecs.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '../account/notifications/notifyMeV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
@@ -10,7 +11,7 @@ import { readComposerReferenceChipLabelV1 } from '../runtime/input/inlineReferen
 import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
 import type { WorkflowRunAcceptedContextV1 } from './actionsV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
-import { findWorkflowBlock, removeWorkflowBlock, updateWorkflowBlock } from './workflowDefinitionEditV1.js';
+import { findWorkflowBlock, removeWorkflowBlock, rewriteWorkflowBlocks, updateWorkflowBlock } from './workflowDefinitionEditV1.js';
 import { prepareWorkflowRunStartV1, type WorkflowRunStartPreparationV1 } from './workflowStartPreparationV1.js';
 import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
@@ -118,16 +119,12 @@ type PreparedPrivateDefinition =
     | { kind: 'empty' }
     | PrivateWorkflowRunStartRefusalV1;
 
-function preparePrivateDefinition(
-    original: WorkflowDefinitionV1,
-    omittedNames: ReadonlyMap<string, string> | undefined,
-    prepareChild: (block: Extract<WorkflowLeafV1, { kind: 'workflow' }>) => PreparedPrivateDefinition,
-    omittedBlocks: Array<{ blockId: string; name: string }>,
-    liveFiles: PrivateWorkflowLiveFileV1[],
+function projectPrivateWorkflowDefinition(
+    definition: WorkflowDefinitionV1,
     tools: ReadonlyMap<string, string>,
-): PreparedPrivateDefinition {
-    const { pullRequests: _publication, ...authored } = original;
-    let definition = {
+): WorkflowDefinitionV1 {
+    const { pullRequests: _publication, ...authored } = definition;
+    const projected = {
         ...authored,
         defaults: privateSelection(authored.defaults, tools),
         inputs: authored.inputs.map(input => {
@@ -136,6 +133,72 @@ function preparePrivateDefinition(
             return field;
         }),
     };
+    return rewriteWorkflowBlocks(projected, block => {
+        let authoredBlock = block;
+        if (block.kind === 'step' && block.discussionReplyTo) {
+            const { discussionReplyTo: _reply, ...step } = block;
+            authoredBlock = step;
+        }
+        const clean = 'execution' in authoredBlock && authoredBlock.execution
+            ? { ...authoredBlock, execution: privateSelection(authoredBlock.execution, tools) }
+            : authoredBlock;
+        if (clean.kind !== 'action' || clean.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID) return clean;
+        // An omitted channel list also dispatches to configured outbound channels.
+        const { channels: _channels, channelDestinations: _destinations, open: _link,
+            allowTaskWork: _taskRecovery, ...input } = clean.input;
+        return { ...clean, input: { ...input, channels: { kind: 'literal', value: [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID] } } };
+    });
+}
+
+function retainPrivateWorkflowInputs(
+    definition: WorkflowDefinitionV1,
+    inputs: WorkflowRunAcceptedContextV1['inputs'],
+): WorkflowRunAcceptedContextV1['inputs'] {
+    return Object.fromEntries(definition.inputs.flatMap(input => {
+        const value = inputs[input.name];
+        // Routed participants and plugin inputs can name another person or resource.
+        return input.inputType || value === undefined ? [] : [[input.name, value]];
+    }));
+}
+
+type PrivateWorkflowCopyV1 = Readonly<{
+    /** Authored graph for the editor. It has not been admitted as a Run. */
+    definition: WorkflowDefinitionV1;
+    /** Values of ordinary declared inputs. Typed resources must be chosen again. */
+    inputs: WorkflowRunAcceptedContextV1['inputs'];
+}>;
+
+/** Carry a finished Run's reusable content into an editable definition. */
+export function projectPrivateWorkflowCopyV1(params: Readonly<{
+    content: PrivateWorkflowCopyV1;
+    acceptedContext: WorkflowRunAcceptedContextV1;
+}>): PrivateWorkflowCopyV1 {
+    const { content, acceptedContext } = params;
+    const repeated = new Set(projectWorkflowRepeatedEffectsV1({ definition: content.definition, acceptedContext })
+        .filter(effect => effect.sourceKey === '$root').map(effect => effect.blockId));
+    const isImplicit = (block: WorkflowLeafV1) => block.kind === 'action'
+        // An authored Review start makes a new Review through its own admission.
+        && block.actionId !== REVIEW_START_ACTION_ID_V1 && repeated.has(block.id);
+    let definition = content.definition;
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(content.definition), 'execution')) {
+        if (block.kind === 'action' && isImplicit(block)
+            || block.kind === 'loop' && block.repetition.kind === 'evaluate' && isImplicit(block.repetition.evaluator)) {
+            definition = removeWorkflowBlock(definition, block.id).draft;
+        }
+    }
+    definition = projectPrivateWorkflowDefinition(definition, new Map(listActionSpecMcpToolBindings()));
+    return { definition, inputs: retainPrivateWorkflowInputs(definition, content.inputs) };
+}
+
+function preparePrivateDefinition(
+    original: WorkflowDefinitionV1,
+    omittedNames: ReadonlyMap<string, string> | undefined,
+    prepareChild: (block: Extract<WorkflowLeafV1, { kind: 'workflow' }>) => PreparedPrivateDefinition,
+    omittedBlocks: Array<{ blockId: string; name: string }>,
+    liveFiles: PrivateWorkflowLiveFileV1[],
+    tools: ReadonlyMap<string, string>,
+): PreparedPrivateDefinition {
+    let definition = original;
     let removedStep = false;
     for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(original), 'execution')) {
         // Removing a step removes its failure path from this draft as well.
@@ -171,30 +234,10 @@ function preparePrivateDefinition(
                     ?? (audienceReference ? readComposerReferenceChipLabelV1(audienceReference) : undefined)
                     ?? workflowBlockReferenceLabel(block) };
         }
-        if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
-            // An omitted channel list also dispatches to configured outbound channels.
-            const { channels: _channels, channelDestinations: _destinations, open: _link,
-                allowTaskWork: _taskRecovery, ...input } = block.input;
-            definition = updateWorkflowBlock(definition, block.id, current => current.kind === 'action' ? {
-                ...current,
-                input: { ...input, channels: { kind: 'literal', value: [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID] } },
-            } : current);
-        }
-        if (('execution' in block && block.execution) || (block.kind === 'step' && block.discussionReplyTo)) {
-            definition = updateWorkflowBlock(definition, block.id, current => {
-                if (current.kind === 'step') {
-                    const { discussionReplyTo: _reply, ...step } = current;
-                    return step.execution ? { ...step, execution: privateSelection(step.execution, tools) } : step;
-                }
-                return 'execution' in current && current.execution
-                    ? { ...current, execution: privateSelection(current.execution, tools) }
-                    : current;
-            });
-        }
     }
 
     if (removedStep && collectWorkflowLeavesV1(definition).length === 0) return { kind: 'empty' };
-    const checked = validateWorkflowDefinition(definition);
+    const checked = validateWorkflowDefinition(projectPrivateWorkflowDefinition(definition, tools));
     if (!checked.valid || !checked.normalizedDefinition) {
         const blockId = checked.issues.find(issue => issue.severity === 'error')?.blockId;
         return { kind: 'unavailable', reason: 'invalid_definition', ...(blockId === undefined ? {} : { blockId }) };
@@ -286,12 +329,7 @@ export function preparePrivateWorkflowRunStartV1(params: Readonly<{
     const { definition } = root;
     const frozenChildren = [...sources].flatMap(([key, source]) =>
         key !== '$root' && source.kind === 'ready' ? [[key, source.definition] as const] : []);
-    const retainedInputs = Object.fromEntries(definition.inputs.flatMap(input => {
-        const value = params.acceptedContext.inputs[input.name];
-        // Routed participants and plugin inputs can name another person or resource.
-        return input.inputType || value === undefined
-            ? [] : [[input.name, value]];
-    }));
+    const retainedInputs = retainPrivateWorkflowInputs(definition, params.acceptedContext.inputs);
     return {
         kind: 'ready',
         omittedBlockIds: omittedBlocks.map(block => block.blockId),
