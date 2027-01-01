@@ -2237,9 +2237,8 @@ describe('MachineProcessesTab port chips', () => {
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('shared-port-open')?.props.accessibilityHint)
       .toBe(t('browserShell.unavailable.previewElsewhere'))); });
     // The external adapter also refuses the admitted preview when it has no access URL.
-    await act(async () => { screen.pressByTestId('shared-port-open'); });
-    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('shared-port-result')?.props.accessibilityValue)
-      .toEqual({ text: 'false' })); });
+    await screen.pressByTestIdAsync('shared-port-open');
+    expect(screen.findByTestId('shared-port-result')?.props.accessibilityValue).toEqual({ text: 'false' });
     expect(openURL).not.toHaveBeenCalled();
     openURL.mockRestore();
   });
