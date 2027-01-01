@@ -311,7 +311,7 @@ export type DesignEditorMountInput = Readonly<{
   /** Opened as itself, not at a part, a version or a proposal: a set of photos then opens as its page. */
   opensPhotos?: boolean;
   appearance?: 'light' | 'dark';
-  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'initialBuilt' | 'initialBuiltView' | 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onSelectParts' | 'onBack' | 'backLabel' | 'onDuplicate' | 'panelMarkupFrameId'>;
+  editorOptions?: Pick<Parameters<typeof DesignCanvasEditor>[0], 'initialBuilt' | 'initialBuiltView' | 'initialBuiltFrame' | 'focusNodeId' | 'showLevels' | 'initialSelection' | 'initialFeedback' | 'initialTool' | 'onRegenerate' | 'onSelectParts' | 'onBack' | 'backLabel' | 'onDuplicate' | 'panelMarkupFrameId'>;
   /** Check Refine against the full revision rendered by this editor. */
   onRefine?(displayedRevision: ArtifactRevisionV1): Promise<void>;
   onRefineNote?(displayedRevision: ArtifactRevisionV1, note: DesignRefinementNote): Promise<void>;

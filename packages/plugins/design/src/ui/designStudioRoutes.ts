@@ -222,7 +222,11 @@ export function readDesignStudioProposal(
   return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
 }
 
-const DesignStudioBuiltSchema = z.object({ number: z.number().int().positive(), viewId: z.string().optional() });
+const DesignStudioBuiltSchema = z.object({
+  number: z.number().int().positive(),
+  viewId: z.string().optional(),
+  frameId: z.optional(designId),
+});
 export type DesignStudioBuilt = z.infer<typeof DesignStudioBuiltSchema>;
 export function readDesignStudioBuilt(launchInput: unknown): DesignStudioBuilt | undefined {
   return DesignStudioBuiltSchema.safeParse(launchField(launchInput, 'built')).data;

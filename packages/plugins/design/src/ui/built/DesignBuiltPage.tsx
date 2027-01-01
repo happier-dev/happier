@@ -23,6 +23,8 @@ type PageProps = Readonly<{
     onNumber: (number: number) => void;
     /** The size to open at, from a link to one picture. */
     viewId?: string;
+    frameId?: string;
+    followNewest: boolean;
     onPictureTarget?: (target: Readonly<{ number: number; viewId: string }> | undefined) => void;
     /** The design's version now. */
     designVersion: number;
@@ -50,7 +52,7 @@ export function DesignBuiltPage(props: PageProps) {
     useLayoutEffect(() => { page.current?.focus({ preventScroll: true }); }, [number]);
     const [looking, setLooking] = useState<Looking>({});
     const [drawing, setDrawing] = useState(false);
-    // A new version comes into view by itself, but never under a drawing.
+    // An announced version only comes into view when following, and never under a drawing.
     const newest = controls.versions[0];
     const seen = useRef(newest?.number ?? 0);
     useEffect(() => {
@@ -58,7 +60,7 @@ export function DesignBuiltPage(props: PageProps) {
         const previous = seen.current;
         seen.current = newest.number;
         if (newest.number <= previous) return;
-        if (number === previous) props.onNumber(newest.number);
+        if (props.followNewest && number === previous) props.onNumber(newest.number);
         props.onNotice?.(newest.added && newest.by?.you ? say('plugins.design.built.yourPictureIs', 'Your picture is {built}', { built: designBuiltName(newest.number) })
             : say('plugins.design.built.isHere', '{built} is here', { built: designBuiltName(newest.number) }));
     }, [newest?.number, drawing]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new number, or the end of a drawing, moves the page
@@ -220,6 +222,7 @@ function BuiltVersion(props: PageProps & Readonly<{
     const previous = looking.pair;
     const picked = previous?.number === number && previous.link === link ? previous.id : link;
     const pair = opened?.pairs.find(({ id }) => id === picked)
+        ?? (props.frameId === undefined ? undefined : opened?.pairs.find(({ frameId }) => frameId === props.frameId))
         ?? (previous && opened?.pairs.find((item) => sameSize(item, previous)))
         ?? opened?.pairs.find(({ id }) => id === observations[0]?.viewId)
         ?? opened?.pairs[0];

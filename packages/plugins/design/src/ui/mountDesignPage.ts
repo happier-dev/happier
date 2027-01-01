@@ -1015,7 +1015,11 @@ export async function mountDesignPage(context: RenderContext) {
                         ...focusFrame(opened(), input.refinementNote.frameId),
                         initialSelection: { frameId: input.refinementNote.frameId, layerId: input.refinementNote.nodeId },
                     } : frameId ? focusFrame(opened(), frameId) : {}),
-                    ...(input.built ? { initialBuilt: input.built.number, ...(input.built.viewId ? { initialBuiltView: input.built.viewId } : {}) } : {}),
+                    ...(input.built ? {
+                        initialBuilt: input.built.number,
+                        initialBuiltView: input.built.viewId || undefined,
+                        initialBuiltFrame: input.built.frameId,
+                    } : {}),
                     ...(panelRunId && frameId && revision && !frozen && !input.refinement ? { panelMarkupFrameId: frameId } : {}),
                     ...(!repoHistory && !frozen && (signedInLink || !opening.canEdit) ? {
                         onDuplicate: () => duplicateSavedDesign(opened(), signal),

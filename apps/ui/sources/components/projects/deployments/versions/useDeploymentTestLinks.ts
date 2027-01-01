@@ -72,7 +72,9 @@ export function useDeploymentTestLinks(
                         push(artifactViewRoute(design.ref.artifactId, { serverId: design.ref.serverId, bodyVersion: design.revision.bodyVersion }));
                         return;
                     }
-                    const request = buildDesignStudioOpenRequest(design.ref.artifactId, { built: { number: design.buildNumber } });
+                    const request = buildDesignStudioOpenRequest(design.ref.artifactId, {
+                        built: { number: design.buildNumber, ...(design.frameId === undefined ? {} : { frameId: design.frameId }) },
+                    });
                     const unavailable = t('pluginSurfaces.openRefusal.plugin_surface_open_unavailable');
                     if (!openSurface || !request || !areServerProfileIdentifiersEquivalent(design.ref.serverId, serverId)) {
                         Modal.alert(t('common.error'), unavailable);

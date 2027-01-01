@@ -99,6 +99,52 @@ it.each(['link', 'list', 'latest'])('announces a new Built and follows it only f
     if (entry === 'latest') expect(page.picture.mock.calls.slice(-2).map((call) => call.slice(0, 3))).toEqual([[4, 'next-phone', 'design'], [4, 'next-phone', 'built']]);
 });
 
+it('holds the exact linked comparison when a newer Built is announced', async () => {
+    const onNotice = vi.fn();
+    const page = await open({}, { initialBuilt: 3, initialBuiltView: 'phone', onNotice });
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
+    expect(page.container.querySelector('section[aria-label="Built 3"]')).not.toBeNull();
+    expect(page.container.querySelector('img[src="blob:3-phone-built"]')).not.toBeNull();
+});
+
+it.each(['Repair', 'Try again', 'Build again'])('follows a new Built after pressing %s from an exact link', async (action) => {
+    const versions = [version(3, action === 'Build again' ? 4 : 5), version(2)];
+    const request = vi.fn(async () => {});
+    const page = await open({
+        versions, onRepair: request, onTryAgain: request, onBuild: request,
+        ...(action === 'Try again' ? { missed: { title: 'The app didn’t start', reason: 'It stopped.' } } : {}),
+    }, { initialBuilt: 3, initialBuiltView: 'desk' });
+    await page.press(action);
+    expect(request).toHaveBeenCalledOnce();
+    await page.render({ ...page.controls, missed: undefined, versions: [version(4), ...versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+});
+
+it('follows the newest again after opening another Built from an exact link', async () => {
+    const page = await open({}, { initialBuilt: 2, initialBuiltView: 'phone' });
+    await page.press('Built 2');
+    await page.press('Built 3');
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+});
+
+it('follows the added picture when its Built is announced before the save returns', async () => {
+    let finish!: (number: number) => void;
+    const onAddPicture = vi.fn<NonNullable<DesignBuiltControls['onAddPicture']>>(() => new Promise(resolve => { finish = resolve; }));
+    const missed = { title: 'The app didn’t start', reason: 'It stopped.' };
+    const page = await open({ missed, onAddPicture }, { initialBuilt: 3, initialBuiltView: 'phone' });
+    await page.press('Add a picture');
+    const input = page.container.querySelector<HTMLInputElement>('section input[type=file]')!;
+    const file = new File(['picture'], 'page.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(onAddPicture).toHaveBeenCalledWith(file, { number: 3, viewId: 'phone' });
+    await page.render({ ...page.controls, missed: undefined, versions: [{ ...version(4), added: true }, ...page.controls.versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+    await act(async () => finish(4));
+});
+
 it('keeps the open Built, selected observation and slider when switching between desktop and phone', async () => {
     const another = { ...price, id: 'button', text: 'The button is too tall' };
     const read = vi.fn<DesignBuiltControls['open']>()

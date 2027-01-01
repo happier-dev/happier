@@ -244,7 +244,9 @@ function builtHistorySummary(numbers: readonly number[]) {
 it.each([
     { subPath: 'work/work/built/5/home/phone', launchInput: { built: { number: 8 } }, number: 5, viewId: 'phone' },
     { subPath: 'work/work', launchInput: { built: { number: 8 } }, number: 8, viewId: 'desktop' },
-])('opens the same saved Built and its two pictures from $subPath', async ({ subPath, launchInput, number, viewId }) => {
+    { subPath: 'work/work', launchInput: { built: { number: 8, frameId: 'judged-frame' } }, number: 8, viewId: 'phone' },
+    { subPath: 'work/work', launchInput: { built: { number: 8, frameId: 'missing-frame' } }, number: 8, viewId: 'desktop' },
+])('opens Built $number and the $viewId comparison from $subPath with $launchInput', async ({ subPath, launchInput, number, viewId }) => {
     const { root, artifact, context, discussions, work } = studioFixture(1440);
     const frameId = Object.keys(work.frames)[0]!;
     const reads: unknown[] = [];
@@ -252,7 +254,7 @@ it.each([
     const stored = () => ({ mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), blobId: crypto.randomUUID() });
     const size = { width: 1440, height: 900 };
     const views = ['desktop', 'phone'].map(id => ({
-        id, frameId, viewportId: id, modeId: 'light', label: id, reference: stored(), built: stored(),
+        id, frameId: id === 'phone' ? 'judged-frame' : frameId, viewportId: id, modeId: 'light', label: id, reference: stored(), built: stored(),
     }));
     const selected = views.find(view => view.id === viewId)!;
     await act(() => mountDesignPageFixture({

@@ -401,6 +401,7 @@ export type DesignCanvasEditorProps = Readonly<{
   elsewhere?: Readonly<{ design?: () => void; built?: (number?: number, viewId?: string) => void }>;
   /** The size it opens at. */
   initialBuiltView?: string;
+  initialBuiltFrame?: string;
   /** True while the host shell has a docked Side Chat column beside the Design page (folds Inspector to icon strip). */
   sideChatDocked?: boolean;
 }>;
@@ -691,26 +692,38 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const fillable = Boolean(props.fill && work.parameters?.length) && (chrome === 'studio' || chrome === 'touch');
   const built = chrome === 'studio' || chrome === 'touch' ? props.built : undefined;
   const [surface, setSurface] = useState<'fill' | 'design' | 'built'>(props.initialBuilt === undefined && !props.elsewhere?.design ? 'design' : 'built');
-  const [builtNumber, setBuiltNumber] = useState(props.initialBuilt);
-  const [builtView, setBuiltView] = useState(props.initialBuiltView);
+  const [chosenBuilt, setChosenBuilt] = useState<{ number: number; viewId?: string }>();
   const [deletingBuilt, setDeletingBuilt] = useState(false);
   const [builtList, setBuiltList] = useState(false);
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
-  const openBuilt = builtNumber ?? built?.versions[0]?.number;
+  const openBuilt = chosenBuilt?.number ?? props.initialBuilt ?? built?.versions[0]?.number;
+  // A link to a particular comparison stays there until the person picks or asks for another Built.
+  const pinnedBuilt = !chosenBuilt && props.initialBuiltView !== undefined ? props.initialBuilt : undefined;
   useLayoutEffect(() => {
-    if (builtOpen && builtNumber === undefined && openBuilt !== undefined) setBuiltNumber(openBuilt);
-  }, [builtOpen, builtNumber, openBuilt]);
+    if (builtOpen && !chosenBuilt && props.initialBuilt === undefined && openBuilt !== undefined) setChosenBuilt({ number: openBuilt });
+  }, [builtOpen, chosenBuilt, props.initialBuilt, openBuilt]);
+  const releaseBuiltLink = () => {
+    if (pinnedBuilt !== undefined) setChosenBuilt({ number: pinnedBuilt, viewId: props.initialBuiltView });
+  };
+  const requestingBuilt = <Args extends unknown[],>(action: ((...args: Args) => Promise<void>) | undefined) =>
+    action && ((...args: Args) => {
+      releaseBuiltLink();
+      return action(...args);
+    });
   const [builtPictureTarget, setBuiltPictureTarget] = useState<Readonly<{ number: number; viewId: string }>>();
   const addsToOpenBuilt = builtOpen && openBuilt !== undefined;
   const canAddPictureFromList = addsToOpenBuilt ? builtPictureTarget?.number === openBuilt : built?.canAddCurrentPicture;
   const onAddPicture = built?.onAddPicture;
   const showBuilt = (number: number, viewId?: string) => {
     if (props.elsewhere?.built) { props.elsewhere.built(number, viewId); return; }
-    setDeletingBuilt(false); setBuiltNumber(number); setBuiltView(viewId); setSurface('built');
+    setDeletingBuilt(false);
+    if (number !== pinnedBuilt || viewId !== undefined) setChosenBuilt({ number, viewId });
+    setSurface('built');
   };
   const saveBuiltPicture = onAddPicture && (async (file: File, target?: Parameters<typeof onAddPicture>[1]) => {
     const selection = target ?? currentBuildPictureTarget();
+    releaseBuiltLink();
     const number = await onAddPicture(file, selection);
     const viewId = selection && ('number' in selection ? selection.viewId : selection.viewportId);
     showBuilt(number, viewId);
@@ -2109,13 +2122,23 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       </div>
     );
   }
-  // The change comes to the canvas, as a proposal.
-  const builtControls = built && {
+  const onBuild = requestingBuilt(built?.onBuild);
+  const builtControls: DesignBuiltControls | undefined = built && {
     ...built,
-    ...(built.onChangeDesign ? { onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } } : {}),
+    onBuild,
+    onRepair: requestingBuilt(built.onRepair),
+    onTryAgain: requestingBuilt(built.onTryAgain),
+    ...(built.prepareSay ? { prepareSay: (number, input) => {
+      const post = built.prepareSay!(number, input);
+      return input.to === 'agent' ? requestingBuilt(post)! : post;
+    } } : {}),
+    // The change comes to the canvas, as a proposal.
+    ...(built.onChangeDesign ? { onChangeDesign: async (number: number, observationId: string) => { releaseBuiltLink(); await built.onChangeDesign!(number, observationId); pickSurface('design'); } } : {}),
     ...(saveBuiltPicture ? { onAddPicture: saveBuiltPicture } : {}),
   };
-  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={builtView} onNumber={showBuilt} onPictureTarget={setBuiltPictureTarget} placement={chrome === 'touch' ? 'phone' : 'page'}
+  const builtPage = builtControls && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls} number={openBuilt}
+    viewId={chosenBuilt ? chosenBuilt.viewId : props.initialBuiltView} frameId={chosenBuilt ? undefined : props.initialBuiltFrame}
+    followNewest={pinnedBuilt === undefined} onNumber={showBuilt} onPictureTarget={setBuiltPictureTarget} placement={chrome === 'touch' ? 'phone' : 'page'}
     designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
     drawToday={pair => {
       if (!work.frames[pair.frameId]) return null;
@@ -2126,8 +2149,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           resolveAsset={props.resolveAsset} fonts={props.fonts} />,
       };
     }} /> : null;
-  const buildAgain = builtOpen && built.onBuild && built.versions[0] && !built.working && !built.designChanged?.takenOver && built.versions[0].designVersion !== undefined && built.versions[0].designVersion !== exportRevision
-    ? () => { void built.onBuild!().catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.')))); } : undefined;
+  const buildAgain = builtOpen && onBuild && built.versions[0] && !built.working && !built.designChanged?.takenOver && built.versions[0].designVersion !== undefined && built.versions[0].designVersion !== exportRevision
+    ? () => { void onBuild().catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.')))); } : undefined;
   if (phoneBuilt && builtPage) {
     return renderEditor(
       <>
