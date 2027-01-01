@@ -120,6 +120,7 @@ export type VoiceToolInvocationContext = Readonly<{
   reportApprovalSettlement?: true;
   endInReply?: boolean;
   onSessionReplyAwaited?: (target: SessionAddress) => void;
+  deferredReplyStopSignal?: AbortSignal;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -907,8 +908,10 @@ export function createVoiceToolHandlers(
         announceReplyAwaited?.(target, signal);
       }
       : undefined;
+    const trackSessionMessageSend: typeof voiceHooks.trackSessionMessageSend = (address, account) =>
+      voiceHooks.trackSessionMessageSend(address, account, ctx?.deferredReplyStopSignal);
     const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
-      ...actionExecuteOptions, onSessionReplyAwaited,
+      ...actionExecuteOptions, onSessionReplyAwaited, trackSessionMessageSend,
     }) : invocationExecute;
     const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
@@ -980,7 +983,7 @@ export function createVoiceToolHandlers(
                 if (!sends || !actionSessionAddress) return settled;
                 // The Machine sent the approved message, so the App notes here which answer is still owed.
                 if (isWanted() && asPlainObject(input?.recipient)?.kind !== 'execution_run') {
-                  voiceHooks.trackSessionMessageSend(actionSessionAddress, account)(settled);
+                  trackSessionMessageSend(actionSessionAddress, account)(settled);
                 }
                 return nameTimedOutRecipient(settled);
               },
@@ -1000,12 +1003,12 @@ export function createVoiceToolHandlers(
           run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
-            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
+            return held.ok ? nameTimedOutRecipient(await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, trackSessionMessageSend,
               onSessionReplyAwaited: (target, signal) => {
                 onSessionReplyAwaited(target);
                 announceReplyAwaited?.(target, signal);
               }, ...held.options,
-              onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
+              onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal)) : held;
           } });
       }
     } catch (error) {
@@ -1043,7 +1046,7 @@ export function createVoiceToolHandlers(
         }
       }
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) res = nameTimedOutRecipient(res);
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !heldItem?.success) res = nameTimedOutRecipient(res);
     res = await includeBrowserReview(actionId, actionInput, res);
     if (isVoiceApprovalLookup(actionId)) recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, res);
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {

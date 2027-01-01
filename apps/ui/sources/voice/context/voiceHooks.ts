@@ -75,9 +75,10 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  */
 type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
 type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal }>;
-type AwaitingSessionAnswer = { ready: boolean; owed?: OwedSessionAnswer };
+type AwaitingSessionAnswer = { ready: boolean };
+type SessionReplies = { awaiting: Set<AwaitingSessionAnswer>; owed: Map<string, OwedSessionAnswer>; answered: boolean };
 /** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered' | 'told'>();
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | SessionReplies | 'told'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -330,11 +331,18 @@ function tellsRunEnded(message: Message, runId: string): boolean {
 function isToldByWatch(address: SessionAddress, messages: readonly Message[], alreadyThere = false): boolean {
   const key = voiceSessionWatchKey(address);
   const watch = voiceAttemptSessionWatches.get(key);
-  if ((watch === 'told' || (watch === 'answered' && !alreadyThere)) && messages.some(message => message.kind === 'user-text')) {
+  if (typeof watch === 'object' && 'awaiting' in watch) {
+    if (watch.answered && !alreadyThere && messages.some(message => message.kind === 'user-text')) {
+      watch.answered = false;
+      forgetSessionRepliesIfEmpty(key, watch);
+    }
+    return false;
+  }
+  if (watch === 'told' && messages.some(message => message.kind === 'user-text')) {
     voiceAttemptSessionWatches.delete(key);
     return false;
   }
-  if (typeof watch !== 'object' || !('runs' in watch)) return watch === 'told';
+  if (typeof watch !== 'object') return watch === 'told';
   if (watch.told && messages.some(message => message.kind === 'user-text')) watch.told = false;
   // The Session answers the end of each watched Run next.
   for (const runId of watch.runs) {
@@ -354,20 +362,37 @@ function voiceSessionWatchKey(address: SessionAddress): string {
   return sessionAddressKey({ ...address, serverId: resolveServerProfileScopeIdForIdentifier(address.serverId) });
 }
 
-function consumeDeliveredSessionAnswer(key: string): boolean {
-  const watch = voiceAttemptSessionWatches.get(key);
-  if (typeof watch === 'object' && 'ready' in watch) {
-    watch.ready = true;
-    return true;
-  }
-  if (watch !== 'answered') return false;
-  voiceAttemptSessionWatches.delete(key);
-  return true;
+function readOrTrackSessionReplies(key: string): SessionReplies | undefined {
+  const previous = voiceAttemptSessionWatches.get(key);
+  if (previous) return typeof previous === 'object' && 'awaiting' in previous ? previous : undefined;
+  const replies: SessionReplies = { awaiting: new Set(), owed: new Map(), answered: false };
+  voiceAttemptSessionWatches.set(key, replies);
+  return replies;
 }
 
-async function reportOwedSessionAnswer(address: SessionAddress, key: string, owed: OwedSessionAnswer): Promise<boolean> {
+function forgetSessionRepliesIfEmpty(key: string, replies: SessionReplies): void {
+  if (!replies.awaiting.size && !replies.owed.size && !replies.answered) voiceAttemptSessionWatches.delete(key);
+}
+
+function consumeDeliveredSessionAnswer(key: string): boolean {
+  const replies = voiceAttemptSessionWatches.get(key);
+  if (typeof replies !== 'object' || !('awaiting' in replies)) return false;
+  const consumed = replies.answered || replies.awaiting.size > 0;
+  replies.answered = false;
+  for (const awaiting of replies.awaiting) awaiting.ready = true;
+  forgetSessionRepliesIfEmpty(key, replies);
+  return consumed;
+}
+
+async function reportOwedSessionAnswer(address: SessionAddress, key: string, replies: SessionReplies, owed: OwedSessionAnswer): Promise<boolean> {
+  const isOwed = () => voiceAttemptSessionWatches.get(key) === replies && replies.owed.get(owed.localId) === owed;
+  const forget = () => {
+    replies.owed.delete(owed.localId);
+    forgetSessionRepliesIfEmpty(key, replies);
+  };
+  if (!isOwed()) return true;
   if (owed.stopSignal?.aborted) {
-    voiceAttemptSessionWatches.delete(key);
+    forget();
     return true;
   }
   if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent()
@@ -375,14 +400,14 @@ async function reportOwedSessionAnswer(address: SessionAddress, key: string, owe
   const result = await readSessionInputResultForAction({
     sessionId: address.sessionId, localId: owed.localId, signal: owed.stopSignal,
   }, owed.account.scope);
-  if (voiceAttemptSessionWatches.get(key) !== owed || !owed.account.isCurrent()) return true;
+  if (!isOwed() || !owed.account.isCurrent()) return true;
   if (owed.stopSignal?.aborted) {
-    voiceAttemptSessionWatches.delete(key);
+    forget();
     return true;
   }
   if (!result.ok || !('result' in result) || result.result.kind === 'pending') return false;
   if (result.result.kind !== 'final_text') {
-    voiceAttemptSessionWatches.delete(key);
+    forget();
     return false;
   }
 
@@ -391,7 +416,7 @@ async function reportOwedSessionAnswer(address: SessionAddress, key: string, owe
     || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
   const prefs = getVoiceRequestedPrefs();
   const answer = prefs.voiceShareFilePaths ? result.result.text : redactVoicePathLikeString(result.result.text);
-  voiceAttemptSessionWatches.delete(key);
+  forget();
   if (sink.announceAssistantText) announceAssistantText(sink, address.sessionId, answer);
   else reportAnnouncedSessionUpdate(sink, address.sessionId, formatReadyAnswer(address, answer, prefs));
   return true;
@@ -549,50 +574,39 @@ export const voiceHooks = {
     else voiceAttemptSessionWatches.delete(key);
   },
 
-  trackSessionMessageSend(address: SessionAddress, account: ServerAccountScopeLifetime) {
+  trackSessionMessageSend(address: SessionAddress, account: ServerAccountScopeLifetime, stopSignal?: AbortSignal) {
     const attemptId = getVoiceSessionAttemptId();
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
       const admission = readSessionReplyTimeoutFailureDetailsV1(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
-      const key = voiceSessionWatchKey(address);
-      const watch = voiceAttemptSessionWatches.get(key);
-      const owed = { localId: admission.localId, account };
-      if (typeof watch === 'object' && 'ready' in watch) {
-        watch.owed = owed;
-      } else if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
-        voiceAttemptSessionWatches.set(key, owed);
-      }
+      const replies = readOrTrackSessionReplies(voiceSessionWatchKey(address));
+      replies?.owed.set(admission.localId, { localId: admission.localId, account, stopSignal });
     };
   },
 
-  onSessionReplyAwaited(address: SessionAddress, stopSignal?: AbortSignal): ((result: unknown) => void) | undefined {
+  onSessionReplyAwaited(address: SessionAddress): ((result: unknown, timeoutLocalId?: string) => void) | undefined {
     const key = voiceSessionWatchKey(address);
-    const previous = voiceAttemptSessionWatches.get(key);
-    if (previous && previous !== 'answered' && !(typeof previous === 'object' && 'localId' in previous)) return;
+    const replies = readOrTrackSessionReplies(key);
+    if (!replies) return;
     const awaiting: AwaitingSessionAnswer = { ready: false };
-    if (typeof previous === 'object') awaiting.owed = previous;
-    voiceAttemptSessionWatches.set(key, awaiting);
-    return result => {
-      if (voiceAttemptSessionWatches.get(key) !== awaiting) return;
+    replies.awaiting.add(awaiting);
+    return (result, timeoutLocalId = readSessionReplyTimeoutFailureDetailsV1(result)?.admission.localId) => {
+      if (voiceAttemptSessionWatches.get(key) !== replies || !replies.awaiting.delete(awaiting)) return;
       const delivered = readDeliveredAnswerSessionAddress(result);
       const hasAnswer = delivered?.sessionId === address.sessionId
         && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
-      const stopped = stopSignal?.aborted === true;
-      if ((hasAnswer || (stopped && awaiting.owed)) && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
-      else if (!hasAnswer && !stopped && awaiting.owed) {
-        const owed = stopSignal ? { ...awaiting.owed, stopSignal } : awaiting.owed;
-        voiceAttemptSessionWatches.set(key, owed);
-        if (awaiting.ready) fireAndForget(reportOwedSessionAnswer(address, key, owed),
-          { tag: 'voice.owedSessionAnswer', logError: false });
-      } else voiceAttemptSessionWatches.delete(key);
+      if (hasAnswer && !awaiting.ready) replies.answered = true;
+      const owed = timeoutLocalId === undefined ? undefined : replies.owed.get(timeoutLocalId);
+      if (owed && awaiting.ready) fireAndForget(reportOwedSessionAnswer(address, key, replies, owed),
+        { tag: 'voice.owedSessionAnswer', logError: false });
+      forgetSessionRepliesIfEmpty(key, replies);
     };
   },
 
   onSessionAnswerDelivered(address: SessionAddress): void {
-    const key = voiceSessionWatchKey(address);
-    const watch = voiceAttemptSessionWatches.get(key);
-    if (!watch || (typeof watch === 'object' && 'localId' in watch)) voiceAttemptSessionWatches.set(key, 'answered');
+    const replies = readOrTrackSessionReplies(voiceSessionWatchKey(address));
+    if (replies && !replies.awaiting.size) replies.answered = true;
   },
 
   /** Whether the Session is in the middle of a turn, as its Home last said. */
@@ -719,9 +733,14 @@ export const voiceHooks = {
     const key = voiceSessionWatchKey(address);
     // Ready can queue while the tool is still waiting for the answer.
     const admit = () => !consumeDeliveredSessionAnswer(key);
-    if (!admit()) return;
-    const watch = voiceAttemptSessionWatches.get(key);
-    if (typeof watch === 'object' && 'localId' in watch && await reportOwedSessionAnswer(address, key, watch)) return;
+    let reported = !admit();
+    const replies = voiceAttemptSessionWatches.get(key);
+    if (typeof replies === 'object' && 'owed' in replies) {
+      for (const owed of [...replies.owed.values()]) {
+        if (await reportOwedSessionAnswer(address, key, replies, owed)) reported = true;
+      }
+    }
+    if (reported) return;
     const admitted = await admitTurnEnd(address, messages, admit);
     if (!admitted) return;
     const { sink, speaksReply } = admitted;

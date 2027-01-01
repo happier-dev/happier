@@ -915,10 +915,10 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         queueSessionReply: deps.queueSessionReply && (readResult => {
           deps.queueSessionReply?.(() => generation.isCurrent() ? readResult() : null);
         }),
-        beginSessionReply: deps.queueSessionReply && ((address, stopSignal) => {
-          const settle = voiceHooks.onSessionReplyAwaited(address, stopSignal);
+        beginSessionReply: deps.queueSessionReply && (address => {
+          const settle = voiceHooks.onSessionReplyAwaited(address);
           if (!settle) return;
-          return result => settle(result.status === 'success' ? result.output : undefined);
+          return (result, replyTimeoutLocalId) => settle(result.status === 'success' ? result.output : undefined, replyTimeoutLocalId);
         }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();
