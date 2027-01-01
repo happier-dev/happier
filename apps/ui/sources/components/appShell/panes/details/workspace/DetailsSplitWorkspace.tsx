@@ -63,6 +63,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         minWidth: 0,
     },
+    // The overlay's background can be see-through; the kept workspace may not show under it.
+    workspaceUnderOverlay: {
+        opacity: 0,
+    },
     overlay: {
         position: 'absolute',
         top: 0,
@@ -484,7 +488,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
             <ModalPaneBoundaryView
                 ref={detailsModalBoundary.setUnderlayFocusRef}
                 testID={overlay ? 'details-workspace-underlay' : undefined}
-                style={styles.workspaceUnderlay}
+                style={overlay ? [styles.workspaceUnderlay, styles.workspaceUnderOverlay] : styles.workspaceUnderlay}
                 {...detailsModalBoundary.underlayProps}
             >
                 <PluginSurfaceFocusEligibilityProvider active={!overlay}>

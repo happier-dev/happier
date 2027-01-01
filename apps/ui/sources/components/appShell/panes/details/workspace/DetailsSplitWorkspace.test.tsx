@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
@@ -502,6 +502,8 @@ describe('DetailsSplitWorkspace', () => {
             accessibilityElementsHidden: true,
             importantForAccessibility: 'no-hide-descendants',
         });
+        // The overlay has no colour of its own on a see-through window, so what lies under it may not show.
+        expect(StyleSheet.flatten(screen.root.findByProps({ testID: 'details-workspace-underlay' }).props.style)).toMatchObject({ opacity: 0 });
         expect(screen.root.findByProps({ testID: 'details-workspace-overlay' })).toBeTruthy();
         expect(findFocusEligibilityProbe(screen.root, 'details-workspace-focus-file:a').props.eligible).toBe(false);
         expect(findFocusEligibilityProbe(screen.root, 'details-workspace-focus-file:b').props.eligible).toBe(false);
