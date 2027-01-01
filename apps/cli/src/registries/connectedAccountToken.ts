@@ -21,8 +21,9 @@ export async function readRegistryHostingTokenV1(input: Readonly<{
 }>): Promise<RegistryHttpCredentialV1 | null> {
   if (!readGitHubRepositoryV1(input.source.url)) return null;
   const services = createHostScmHostingProviderRuntimeServices(input.registry);
-  const providers = await services.resolveScmHostingProviderRegistry!({ signal: input.signal });
-  const detected = providers.detectRemote({ remoteName: null, remoteUrl: input.source.url });
+  const remote = { remoteName: null, remoteUrl: input.source.url };
+  const providers = await services.resolveScmHostingProviderRegistry({ signal: input.signal, statusRemotes: [remote] });
+  const detected = providers.detectRemote(remote);
   if (detected.kind !== 'resolved') return null;
   const registered = input.registry.scmHostingProvidersById.get(detected.provider.id);
   if (!registered) return null;
