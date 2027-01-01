@@ -122,6 +122,10 @@ export function BotTemplatesSpecimen(
 }
 
 /** New Bot in the person's own words: asked once and answered here, refused, left without an answer, or with no computer to ask. */
+const USAGE_LIMIT: Extract<BotTemplateTryModel['state'], { kind: 'failed' }>['error'] = { code: 'usage_limit', runtimeIssueV1: {
+  v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2,
+  usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } };
+
 function OwnWordsFrame({ frame }: Readonly<{ frame: string }>) {
   const words = 'Answer our customers’ questions';
   const [state, setState] = React.useState<BotTemplateTryModel['state']>(frame === 'own-words-interrupted'
@@ -129,7 +133,7 @@ function OwnWordsFrame({ frame }: Readonly<{ frame: string }>) {
   const asked = state.kind === 'asking' ? state.question : null;
   React.useEffect(() => {
     if (asked === null) return;
-    const answering = setTimeout(() => setState(frame === 'own-words-failed' ? { kind: 'failed', question: asked, reason: 'usage_limited' }
+    const answering = setTimeout(() => setState(frame === 'own-words-failed' ? { kind: 'failed', question: asked, error: USAGE_LIMIT }
       : { kind: 'answered', question: asked, answer: 'I’d look into that with what you gave me, and show you what I find.' }), 900);
     return () => clearTimeout(answering);
   }, [asked, frame]);

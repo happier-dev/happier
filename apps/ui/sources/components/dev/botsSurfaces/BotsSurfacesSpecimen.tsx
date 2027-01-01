@@ -91,7 +91,7 @@ function useSpecimenTry(): BotTemplateTryModel {
   const [state, setState] = React.useState<BotTemplateTryModel['state']>({ kind: 'idle' });
   return { agentName: 'Claude', state, ask: (question) => {
     setState({ kind: 'asking', question });
-    setTimeout(() => setState(question.includes('fail') ? { kind: 'failed', question, reason: 'execution_run_failed' }
+    setTimeout(() => setState(question.includes('fail') ? { kind: 'failed', question, error: { code: 'execution_run_failed' } }
       : { kind: 'answered', question, answer: 'I’d compare the last run that failed with the last one that passed.\n\nThen I’d show you the first line that differs, and the **smallest** change that repairs it.' }), SPECIMEN_WAIT_MS);
   } };
 }
