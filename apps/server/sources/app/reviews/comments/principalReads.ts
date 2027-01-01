@@ -39,6 +39,8 @@ export function createReviewCommentPrincipalReads() {
             },
         })),
         sessionPlacement: reuseRequestRead(async (sessionId: string) => readCurrentCommittedSessionInputMachineTargetInTx(db, sessionId, { admittedWork: true })),
+        sessionProjectKey: reuseRequestRead(async (sessionId: string) =>
+            (await db.session.findUnique({ where: { id: sessionId }, select: { projectKey: true } }))?.projectKey ?? null),
         machine: reuseRequestRead(async (accountId: string, machineId: string, usesSharedInstallation: boolean) => db.machine.findFirst({
             where: { ...(usesSharedInstallation ? {} : { accountId }), id: machineId },
             select: { installationId: true, installationMlDsa65PublicKey: true, replacedByMachineId: true, revokedAt: true },

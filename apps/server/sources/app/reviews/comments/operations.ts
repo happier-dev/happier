@@ -146,6 +146,31 @@ export function assertReviewCommentCurrentIntent(params: Omit<ReviewCommentCreat
     }
 }
 
+/** Any of these makes a comment part of a Review or a finding, which only its Run's signed intent may write. */
+const REVIEW_FINDING_INPUT_KEYS: ReadonlySet<string> = new Set<keyof ReviewCommentCreateRequestV1>([
+    "reviewId", "roundOrdinal", "appearance", "runId", "engineId", "finding", "findingId", "findingIdentity",
+    "findingSeverity", "reviewedFingerprint", "scopeAttribution", "extensions",
+]);
+
+/** Who may create a comment. A Session's Agent may leave a draft in its own Session; a person decides what happens to it. */
+export function assertReviewCommentCreateAllowed(params: Parameters<typeof assertReviewCommentCurrentIntent>[0]): void {
+    const { actor, input, hostedSession } = params;
+    if (actor.kind === "user" || (actor.kind === "plugin" && input.authorIntent !== "open")) return;
+    if (actor.kind !== "agent" || params.currentIntent || input.authorIntent === "open"
+        || Object.entries(input).some(([key, value]) => value !== undefined && REVIEW_FINDING_INPUT_KEYS.has(key))) {
+        assertReviewCommentCurrentIntent(params);
+        return;
+    }
+    if (!hostedSession || input.sessionId !== actor.sessionId
+        || (input.workspace && input.workspace.machineId !== params.signedMachineId)
+        || (input.projectId !== undefined && input.projectId !== hostedSession.projectKey)) {
+        throw new ReviewCommentOperationError(
+            "review_comment_permission_denied",
+            "An Agent may draft a comment only for its own Session, on that Session's Machine and in its Project",
+        );
+    }
+}
+
 export function createReviewCommentOperations(
     store: ReviewCommentStore,
     runtime: ReviewCommentOperationRuntime,
@@ -175,7 +200,7 @@ export function createReviewCommentOperations(
         },
         async create(params) {
             assertValidReviewCommentSnapshot(params.input.snapshot);
-            if (params.actor.kind !== "user" && (params.input.authorIntent === "open" || params.actor.kind === "agent" || params.actor.kind === "workflow" || params.actor.kind === "executionRun")) assertReviewCommentCurrentIntent(params);
+            assertReviewCommentCreateAllowed(params);
             const result = await plain(params, "reviews.comments.create", reviewCommentCreateRequestFingerprint(params));
             return { comment: result.comments[0]!, replayed: result.replayed };
         },

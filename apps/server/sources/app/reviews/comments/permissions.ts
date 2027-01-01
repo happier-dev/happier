@@ -16,6 +16,8 @@ export type ReviewCommentPrincipal = Readonly<{
     actor: ReviewCommentActorRefV1;
     /** The Machine that signed for a non-person actor. */
     signedMachineId?: string;
+    /** Set only when the Home's own record names the signing Machine as the host of this Agent's Session. */
+    hostedSession?: Readonly<{ projectKey: string | null }>;
     currentIntent?: ReviewCommentCurrentIntentV1;
     storageMode?: "plain" | "e2ee";
     accountVersion?: number;
@@ -100,7 +102,7 @@ export function assertReviewCommentEditAccess(reviewAccess?: ReviewAccessCapabil
 export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
     actor: ReviewCommentActorRefV1;
     reviewAccess?: ReviewAccessCapability;
-    comment: Pick<ReviewCommentV1, "author" | "sessionId">;
+    comment: Pick<ReviewCommentV1, "author" | "sessionId" | "findingIdentity" | "parentCommentId">;
     fromState: ReviewCommentStateV1;
     toState: ReviewCommentStateV1;
     workflowOriginSessionId?: string;
@@ -112,6 +114,10 @@ export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
         return;
     }
     if (params.actor.kind === "user") return;
+    if (params.actor.kind === "agent" && params.fromState !== "open" && params.toState === "open"
+        && params.comment.author.kind === "agent" && !params.comment.findingIdentity && !params.comment.parentCommentId) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Only a person may open an Agent's draft comment");
+    }
     if (params.actor.kind === "agent" || params.actor.kind === "workflow") {
         assertReviewCommentSessionScope(params, params.comment.sessionId);
         return;

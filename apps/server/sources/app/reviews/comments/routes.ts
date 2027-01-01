@@ -121,6 +121,13 @@ function assertReviewCommentPrincipalProofFresh(proof: NonNullable<ReviewComment
     }
 }
 
+/** The Home recorded this placement itself when the Session's own Machine registered it. */
+function isSessionHost(placement: Awaited<ReturnType<ReviewCommentPrincipalReads["sessionPlacement"]>>, accountId: string,
+    signer: Readonly<{ machineId: string; installationId: string }>): boolean {
+    return placement?.accountId === accountId && placement.machineId === signer.machineId
+        && placement.installationId === signer.installationId;
+}
+
 async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     accountId: string;
     headerPrincipal: ReviewCommentPrincipalHeaderV1;
@@ -136,6 +143,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     currentIntent?: ReviewCommentPrincipalHeaderV1["currentIntent"];
     workflowScope?: ReviewCommentPrincipalHeaderV1["workflowScope"];
     machineId: string;
+    installationId: string;
     workflowOriginSessionId?: string | null;
 }>> {
     const requested = params.canonicalRequest?.mutation;
@@ -227,8 +235,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
             || ((await params.reviewAccess)?.ownerAccountId ?? params.accountId) === params.accountId;
         // A Session on a shared Machine signs with its committed installation, also for a Run attached to it.
         const placement = usesSessionInstallation ? await params.reads.sessionPlacement(actor.sessionId) : undefined;
-        if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
-            && placement.installationId === proof.installationId) {
+        if (isSessionHost(placement, params.accountId, proof)) {
             machine = await params.reads.machine(params.accountId, proof.machineId, true);
         }
     }
@@ -275,6 +282,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         ...(currentIntent ? { currentIntent } : {}),
         ...(params.headerPrincipal.workflowScope ? { workflowScope: params.headerPrincipal.workflowScope } : {}),
         machineId: proof.machineId,
+        installationId: proof.installationId,
         ...(workflow ? { workflowOriginSessionId: workflow.originSessionId } : {}),
     };
 }
@@ -345,6 +353,13 @@ async function resolveDefaultPrincipal(
             throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow finding materialization does not match its assigned host");
         }
     }
+    let hostedSession: ReviewCommentPrincipal["hostedSession"];
+    if (actor.kind === "agent" && verifiedHeaderPrincipal && !verifiedHeaderPrincipal.currentIntent && !reviewAccess && !commitInput
+        && (canonicalRequest?.mutation.actionId === REVIEW_COMMENT_CREATE_ACTION_ID_V1
+            || (request.method === "POST" && request.path === "/v1/reviews/comments"))) {
+        const [placement, projectKey] = await Promise.all([reads.sessionPlacement(actor.sessionId), reads.sessionProjectKey(actor.sessionId)]);
+        if (isSessionHost(placement, request.userId, verifiedHeaderPrincipal)) hostedSession = { projectKey };
+    }
     let ledSubtreeSessionIds: string[] | undefined;
     if (!reviewAccess && (actor.kind === "agent" || actor.kind === "workflow")) {
         if ((!scopeSessionId && !workflowScope?.sessions.length && !workflowMaterialization) || !request.authAuthority) {
@@ -397,6 +412,7 @@ async function resolveDefaultPrincipal(
         actor,
         ...(reviewAccess ? { reviewAccess } : {}),
         ...(verifiedHeaderPrincipal ? { signedMachineId: verifiedHeaderPrincipal.machineId } : {}),
+        ...(hostedSession ? { hostedSession } : {}),
         ...(actor.kind === "workflow" && scopeSessionId ? { workflowOriginSessionId: scopeSessionId } : {}),
         ...(actor.kind === "workflow" && workflowScope ? { workflowScope } : {}),
         ...(ledSubtreeSessionIds ? { ledSubtreeSessionIds } : {}),

@@ -13,7 +13,7 @@ import { type ReviewCommentAppearanceV1, type ReviewCommentV1 } from '@happier-d
 import { encryptString, decryptString } from "@/modules/encrypt";
 import type { ReviewCommentStore, ReviewCommentCanonicalCommitParams, ReviewCommentCanonicalCreateParams } from "./store";
 import { ReviewCommentOperationError } from "./errors";
-import { assertReviewCommentCurrentIntent } from "./operations";
+import { assertReviewCommentCreateAllowed } from "./operations";
 import { assertReviewCommentSessionScope, assertReviewCommentEditAccess,
     assertReviewCommentRedactionActorAllowed, assertReviewCommentTransitionActorAllowed,
     assertReviewCommentUserOrOriginalAuthor, assertReviewCommentReplyActorAllowed,
@@ -152,8 +152,8 @@ export function createReviewCommentCanonicalMutations(store: ReviewCommentStore,
 
     async function prepareAdmitted(principal: ReviewCommentPrincipal, request: ReviewCommentPrepareMutationRequestV1) {
         if (principal.storageMode !== "e2ee" && principal.storageMode !== "plain") throw new ReviewCommentOperationError("review_comment_encryption_mode_mismatch", "Prepared mutations require admitted content mode");
-        if (request.mutation.actionId === "reviews.comments.create" && principal.actor.kind !== "user" && (request.mutation.input.authorIntent === "open" || principal.actor.kind === "agent" || principal.actor.kind === "workflow" || principal.actor.kind === "executionRun")) {
-            assertReviewCommentCurrentIntent({ ...principal, input: request.mutation.input, contentCommitment: request.contentCommitment });
+        if (request.mutation.actionId === "reviews.comments.create") {
+            assertReviewCommentCreateAllowed({ ...principal, input: request.mutation.input, contentCommitment: request.contentCommitment });
         }
         const now = runtime.now();
         const prepared = await derivePreparation(principal, request, { now: () => now, createId: (prefix) => runtime.createId(prefix) });
