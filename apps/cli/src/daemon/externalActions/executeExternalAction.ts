@@ -38,7 +38,7 @@ import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDep
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ExecutionRunAuthoredLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isAppApprovedAgentSessionInputInvocationV1, isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
-import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { refuseSharedSessionRunStartV1, type ExecutionRunStartLocalityPhase } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunObservationActionIdV1, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -2376,7 +2376,7 @@ function addressesExistingExecutionRun(actionId: string): boolean {
   return actionId.startsWith('execution.run.') && actionId !== 'execution.run.list' && !isExecutionRunStartActionIdV1(actionId);
 }
 
-function targetNotLocal(phase: 'target_machine_locality' | 'target_session_locality'): ActionExecuteResult {
+function targetNotLocal(phase: ExecutionRunStartLocalityPhase): ActionExecuteResult {
   return {
     ok: false,
     errorCode: 'target_not_local',

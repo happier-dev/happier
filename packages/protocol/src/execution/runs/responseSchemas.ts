@@ -101,6 +101,11 @@ export function projectExecutionRunChildChoiceV1(input: Readonly<{
 export const ExecutionRunStartRunCreationSchema = lazyZodSchema(() => z.enum(['noRunCreated', 'outcomeUnknown']));
 export type ExecutionRunStartRunCreation = z.infer<typeof ExecutionRunStartRunCreationSchema>;
 
+const ExecutionRunStartLocalityPhaseSchema = lazyZodSchema(() =>
+  z.enum(['target_machine_locality', 'target_session_locality']));
+
+export type ExecutionRunStartLocalityPhase = z.infer<typeof ExecutionRunStartLocalityPhaseSchema>;
+
 const ExecutionRunStartRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   code: WorkflowTargetUnavailableReasonV1Schema,
   phase: z.literal('agent_start_context'),
@@ -156,6 +161,7 @@ const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(Ac
  */
 export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     executionRunStart: typeof ExecutionRunStartFailureEvidenceV1Schema;
+    phase: z.ZodMiniOptional<typeof ExecutionRunStartLocalityPhaseSchema>;
     agentStartRefusal: z.ZodMiniOptional<typeof AgentStartRefusalV1Schema>;
     executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
     updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
@@ -175,6 +181,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     directory: typeof SessionStartFolderMissingDetailsSchema.shape.directory;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
+  phase: z.optional(ExecutionRunStartLocalityPhaseSchema),
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
@@ -215,6 +222,8 @@ export function withExecutionRunStartFailureDetails(
 ): ExecutionRunStartFailureDetailsV1 {
   const evidence = details && typeof details === 'object' && 'executionRunStart' in details
     ? details.executionRunStart : undefined;
+  const phase = ExecutionRunStartLocalityPhaseSchema.safeParse(details && typeof details === 'object'
+    && 'phase' in details ? details.phase : undefined);
   const agentStartRefusal = AgentStartRefusalV1Schema.safeParse(details && typeof details === 'object'
     && 'agentStartRefusal' in details ? details.agentStartRefusal : details);
   const parsedClass = ActionErrorClassV1Schema.safeParse(errorClass ?? (
@@ -251,6 +260,7 @@ export function withExecutionRunStartFailureDetails(
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
       ...(refusal.success ? { refusal: refusal.data } : {}) },
+    ...(phase.success ? { phase: phase.data } : {}),
     ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
     ...(machineAvailability.success ? { machineAvailability: machineAvailability.data } : {}),
