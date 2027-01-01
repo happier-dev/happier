@@ -21,6 +21,8 @@ export function communityStoreItemSlug(itemId) {
   return `${communityPrefix}${itemId}`;
 }
 
+export const isCommunityStoreItemSlug = (slug) => slug.startsWith(communityPrefix);
+
 function projectCommunitySummary(summary, extra = {}) {
   const { kind, itemId } = summary;
   return {
@@ -109,7 +111,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
   }
 
   async function readCommunityPayload(slug, version, signal) {
-    if (!communityCatalogUrl || !slug.startsWith(communityPrefix)) return null;
+    if (!communityCatalogUrl || !isCommunityStoreItemSlug(slug)) return null;
     const itemId = slug.slice(communityPrefix.length);
     const url = communityIndexVersionUrlV1(communityCatalogUrl, itemId, version);
     const response = await fetchFile(url, { cache: 'no-cache', credentials: 'omit', signal });
@@ -197,7 +199,7 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     },
     async detail(slug, signal) {
       if (!/^item-[a-zA-Z0-9-]+$/.test(slug)) return null;
-      if (slug.startsWith(communityPrefix)) return communityCatalogUrl ? readCommunityListing(slug, signal) : null;
+      if (isCommunityStoreItemSlug(slug)) return communityCatalogUrl ? readCommunityListing(slug, signal) : null;
       let kind = canonicalSlug.exec(slug)?.[1];
       if (!kind) {
         slug = (await read('legacy'))[slug];
