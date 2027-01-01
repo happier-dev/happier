@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { ok } from '@happier-dev/cli-common/output';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusResultSchema, SessionStopResultSchema, SessionWaitResultSchema } from '@happier-dev/protocol/sessions/control/commandResults';
 import { SessionRollbackRangePublicationFailureSchema } from '@happier-dev/protocol/sessions/rollback';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';

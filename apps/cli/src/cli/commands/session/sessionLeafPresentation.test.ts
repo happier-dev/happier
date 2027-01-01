@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { listActionCliCommandDeclarations } from '@happier-dev/protocol/actions/actionSpecs';
-import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/commandResults';
 import { listPendingRequests, projectSessionStatusPendingRequestsV1 } from '@happier-dev/session-core/pending';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';

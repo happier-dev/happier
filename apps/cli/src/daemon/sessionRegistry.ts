@@ -22,7 +22,7 @@ import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExternalSessionsAgentIdSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectScopedSessionRequesterProvider } from './spawn/scopedSessionLaunch';
+import { projectScopedSessionRequesterProvider } from './spawn/scopedSessionRequesterProvider';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';

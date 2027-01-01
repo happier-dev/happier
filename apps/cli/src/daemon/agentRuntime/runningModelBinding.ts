@@ -10,7 +10,7 @@ import type { SessionModelTransitionProviderTargetAuthorization } from '@/provid
 import { usesConnectedAccountModel } from '../processSupervision/sparedHeldAgents';
 import { updateSessionMarkerModelBinding } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
-import { projectScopedSessionRequesterProvider } from '../spawn/scopedSessionLaunch';
+import { projectScopedSessionRequesterProvider } from '../spawn/scopedSessionRequesterProvider';
 
 export type AdmittedSessionProviderDelivery = NonNullable<TrackedSession['lentProvider']>;
 

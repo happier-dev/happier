@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
@@ -2231,7 +2232,7 @@ export async function startDaemon(
       return machine && targetAdmitted !== undefined ? { machine, admitted: targetAdmitted,
         repositoryCacheSafe: targetRepositoryCacheSafe === true, presetContent: targetPresetContent } : null;
     };
-    const browserRuntimeActionExecute = api.createBrowserRuntimeActionExecutor({
+    const browserRuntimeActionExecute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor, {
       observeExecution: request => apiMachineForSessions
         ? apiMachineForSessions.observeActionExecution(request)
         : Promise.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }),

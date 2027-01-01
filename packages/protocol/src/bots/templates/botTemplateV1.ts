@@ -10,7 +10,7 @@ import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoices
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
-import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleShapeV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import {

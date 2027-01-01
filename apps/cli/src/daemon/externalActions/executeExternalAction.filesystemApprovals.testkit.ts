@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
@@ -1448,7 +1449,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     }
     copies = 0;
   }
-  const runtimeActionExecute = api.createBrowserRuntimeActionExecutor();
+  const runtimeActionExecute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
   if (actionId === 'machines.agents.list') {
     pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
       controller: pluginReloadController,

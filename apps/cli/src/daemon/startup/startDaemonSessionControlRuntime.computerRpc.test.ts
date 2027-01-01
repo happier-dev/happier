@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -117,7 +118,7 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     fixture.api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
       browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true }, sidecar: { enabled: true } },
     } }) }));
-    const execute = fixture.api.createBrowserRuntimeActionExecutor();
+    const execute = fixture.api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
     const refused = await execute({ actionId: 'browser.view.open', input: {
       kind: 'openView', commandId: 'terminal-preview', browserSessionId: 'session-devices', viewId: 'preview',
       target: { kind: 'externalUrl', targetId: 'terminal-preview', url: 'http://localhost:5173/' }, platform: 'web', engineOverride: 'managed',

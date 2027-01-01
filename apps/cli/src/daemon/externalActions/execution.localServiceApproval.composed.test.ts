@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomBytes } from 'node:crypto';
@@ -152,7 +153,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     }, capabilities: {} }) }),
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
   });
-  runtimeActionExecute = (await ApiClient.create(installedCredentials)).createBrowserRuntimeActionExecutor();
+  runtimeActionExecute = (await ApiClient.create(installedCredentials)).createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
   if (encryptedGuest) expect(h.f.bootstrap).toMatchObject({
     attribution: { accountId: 'requester' }, credentials: { encryption: null }, settingsWithheld: true,
   });

@@ -11,7 +11,7 @@ import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, read
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { listRestrictedStartProviderSessionGrantsV1, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
@@ -62,19 +62,7 @@ function keepStartRole(role: SessionRolesV1, startValues: ScopedSessionRequester
   return startValues?.roles ? { ...role, sessionRoles: {} } : role;
 }
 
-/** Retire only the prior Provider's exact picks. Other launch inputs keep their own references. */
-export function projectScopedSessionRequesterProvider(requester: ScopedSessionRequester,
-  provider: NonNullable<RestrictedSessionStartValuesV1['provider']>): ScopedSessionRequester {
-  const { picks, startValues } = requester;
-  const overlay = picks?.secretReferenceOverlay;
-  if (!overlay) return { ...requester, startValues: { ...startValues, provider } };
-  const bindings = { ...overlay.bindings };
-  for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(startValues?.provider)) {
-    if (bindings[name]?.ref === ref) delete bindings[name];
-  }
-  return { ...requester, startValues: { ...startValues, provider }, picks: { ...picks,
-    secretReferenceOverlay: Object.keys(bindings).length ? { ...overlay, bindings } : undefined } };
-}
+export { projectScopedSessionRequesterProvider } from './scopedSessionRequesterProvider';
 
 /** The kept Home-signed start decides which later loans this guest Session can accept. */
 export function canPickScopedSessionConnectedAccount(requester: ScopedSessionRequester | undefined): boolean {

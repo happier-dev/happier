@@ -111,7 +111,7 @@ import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes
 import type { ProvisionBrowserAutomationRuntime } from '@/daemon/browser/actions/runtimeActionExecutor';
 import type { BrowserDiagnosticsActionRoutes } from '@/daemon/browser/diagnostics/actionRoutes';
 import type { BrowserRecordingRoutes } from '@/daemon/browser/recording/routes';
-import { createDaemonRuntimeActionExecutor, type BrowserUiAutomationRouteOwner, type CreateDaemonRuntimeActionExecutorInput, type DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
+import type { createDaemonRuntimeActionExecutor, BrowserUiAutomationRouteOwner, CreateDaemonRuntimeActionExecutorInput, DaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import type { DaemonDesignRenderRoute } from '@/daemon/browser/sidecar/designRenderRoute';
 import type {
   BrowserRecordingComposerAttachInput,
@@ -554,8 +554,11 @@ export class ApiClient {
    * invocation. Plugin registries survive route replacement and plugin reloads, so capturing a
    * route object here would make the Plugin action surface stale.
    */
-  createBrowserRuntimeActionExecutor(options: Pick<CreateDaemonRuntimeActionExecutorInput, 'observeExecution'> = {}): DaemonRuntimeActionExecutor {
-    return createDaemonRuntimeActionExecutor({
+  createBrowserRuntimeActionExecutor(
+    createExecutor: typeof createDaemonRuntimeActionExecutor,
+    options: Pick<CreateDaemonRuntimeActionExecutorInput, 'observeExecution'> = {},
+  ): DaemonRuntimeActionExecutor {
+    return createExecutor({
       ...options,
       env: process.env,
       resolveRouteOwners: () => ({

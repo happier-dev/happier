@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -27,7 +28,7 @@ describe('ApiClient confidential target preparation', () => {
     const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry() });
     api.setComputerRoutesProvider(() => routes);
     try {
-      expect(await api.createBrowserRuntimeActionExecutor()({
+      expect(await api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor)({
         actionId: 'computer.secret.fill', input: {},
         context: { authority: 'present_user', defaultSessionId: 'session' },
       })).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });

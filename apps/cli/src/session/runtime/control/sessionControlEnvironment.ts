@@ -21,7 +21,7 @@ import {
 import { HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '@/plugins/runtime/providerBindings/handoff';
 import { HAPPIER_SESSION_CREATE_ORIGIN_ENV_KEY } from '@/session/shared/sessionCreateOrigin';
 import { HAPPIER_SESSION_CREATE_MANAGER_ENV_KEY } from '@/session/shared/sessionCreateManager';
-import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRoles';
+import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRolesEnvKey';
 
 /** Member terminal routing hint. Session creation still requires its own signed admission. */
 export const TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY = 'HAPPIER_TERMINAL_SESSION_EXECUTION_TARGET';

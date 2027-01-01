@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
@@ -79,7 +80,7 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
       },
     }) });
     api.setBrowserUiAutomationProvider(() => ({ ownsAutomationView: broker.ownsView, uiAutomation: reverse }));
-    const execute = api.createBrowserRuntimeActionExecutor();
+    const execute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
     const request = { actionId: 'browser.automation.cancelActive', input: { browserSessionId: 'mounted-session', viewId: 'mounted-view' },
       context: { surface: 'agent', authority: 'present_user', defaultSessionId: 'happier-session' } } as const;
     expect(await execute(request)).toEqual({ v: 1, outcome: 'no_active', canceledCount: 0 });
@@ -408,7 +409,7 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     }
     let currentRoutes = routesForChromium(firstDispatch);
     api.setBrowserDaemonControlRoutesProvider(() => currentRoutes);
-    const execute = api.createBrowserRuntimeActionExecutor();
+    const execute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
     const input = {
       kind: 'navigate',
       commandId: 'command-1',
@@ -595,7 +596,7 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
       sessionId: 'plugin-global',
       mode: 'plain',
       ctx: null,
-      runtimeActionExecute: api.createBrowserRuntimeActionExecutor(),
+      runtimeActionExecute: api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor),
     });
     const pluginId = 'com.example.runtime-actions';
     const callerMaterialization = createPluginActionCallerMaterializationFixture(pluginId);
@@ -654,7 +655,7 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
     expect(inventoryGetSnapshot).toHaveBeenCalledOnce();
     expect(simulatorGetSnapshot).toHaveBeenCalledOnce();
 
-    const runtimeActionExecute = api.createBrowserRuntimeActionExecutor();
+    const runtimeActionExecute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
     await expect(runtimeActionExecute({
       actionId: 'devices.simulator.input.orientation',
       input: {
