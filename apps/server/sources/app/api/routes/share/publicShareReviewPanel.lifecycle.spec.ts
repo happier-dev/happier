@@ -2144,6 +2144,48 @@ it("keeps a failed reply notice across a successful reread until the same reply 
   expect(status.hidden).toBe(true);
 });
 
+it.each([false, true])("reconciles an open reaction roster when paging adds a signature (%s)", async addsName => {
+  const showModal = HTMLDialogElement.prototype.showModal;
+  const close = HTMLDialogElement.prototype.close;
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.dispatchEvent(new Event("close")); };
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  onTestFinished(() => {
+    controller.abort();
+    panel.remove();
+    Object.assign(HTMLDialogElement.prototype, { showModal, close });
+  });
+  const earlier = createDeferred<Response>();
+  const parent = { ...plainComment("parent", "Recent comment", 2), reactions: [
+    { targetKind: "discussion_message", targetId: "parent", author: "owner", actorId: "owner", mine: false,
+      encryptedPayload: { t: "plain", v: { kind: "unicode", emoji: "👍" } } },
+  ] };
+  const old = plainComment("old", "Earlier comment", 1);
+  const older = addsName ? { ...old, author: "owner", mine: false,
+    content: { ...old.content, v: { ...old.content.v, publicReview: { name: "Mika" } } } } : old;
+  const fetch: typeof globalThis.fetch = async url => new URL(String(url)).searchParams.has("beforeSeq")
+    ? earlier.promise : Response.json({ ...openReview, nextBeforeSeq: 2, comments: [parent] });
+  mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+    encrypted: false, storage: null, signal: controller.signal });
+  const pill = () => panel.querySelector<HTMLButtonElement>("[data-reaction-pill]");
+  await vi.waitFor(() => expect(pill()?.title).toContain("Owner"));
+  clickButton(panel, "Load earlier comments");
+  pill()!.click();
+  const dialog = panel.querySelector("dialog");
+  expect(dialog?.querySelector("[data-reactor-name]")?.textContent).toBe("Owner");
+  earlier.resolve(Response.json({ ...openReview, nextBeforeSeq: null, comments: [older] }));
+  await vi.waitFor(() => expect(panel.textContent).toContain("Earlier comment"));
+  if (addsName) {
+    expect(pill()?.title).toContain("Mika");
+    expect(panel.querySelector("dialog")).toBeNull();
+    pill()!.click();
+    expect(panel.querySelector("[data-reactor-name]")?.textContent).toBe("Mika");
+  } else {
+    expect(panel.querySelector("dialog")).toBe(dialog);
+  }
+});
+
 it.each([false, true])("clears a recovered earlier page's outage (independent write outage: %s)", async writeFailed => {
   const panel = document.createElement("aside");
   const controller = new AbortController();

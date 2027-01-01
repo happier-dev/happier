@@ -752,6 +752,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const known = new Set(comments.map(comment => comment.id));
             const previousPage = comments;
             comments = [...comments, ...result.value.comments.filter(comment => !known.has(comment.id))];
+            reconcileReactorList(previousPage);
             nextBeforeSeq = result.value.nextBeforeSeq;
             if (nextBeforeSeq === null) reconcileMissingDrafts(previousPage, 'all');
         }
@@ -781,6 +782,22 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         render();
     }
 
+    function reconcileReactorList(previouslyVisible: readonly PublicShareGuestComment[], policyChanged = false) {
+        const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
+        if (rosterTarget === undefined) return;
+        const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
+        const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
+        if (policyChanged || JSON.stringify(before) !== JSON.stringify(after)) {
+            closeReactorList();
+        } else if (after) {
+            const previousName = indexReactorNames(previouslyVisible);
+            const currentName = indexReactorNames();
+            if (after.some(reaction => reaction.people.some(person => previousName(person) !== currentName(person)))) {
+                closeReactorList();
+            }
+        }
+    }
+
     function acceptNewest(
         newest: PublicShareReviewPage & { coversLoadedRange?: boolean },
         previous: PublicShareReviewOpenV1 | null,
@@ -789,21 +806,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         comments = newest.comments;
         loaded = true;
         const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
-        const rosterTarget = panel.querySelector<HTMLDialogElement>('[data-reactor-list]')?.dataset.reactorList;
-        if (rosterTarget !== undefined) {
-            const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
-            const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
-            if (visibilityChanged || previous?.commentMode !== newest.review.commentMode
-                || JSON.stringify(before) !== JSON.stringify(after)) {
-                closeReactorList();
-            } else if (after) {
-                const previousName = indexReactorNames(previouslyVisible);
-                const currentName = indexReactorNames();
-                if (after.some(reaction => reaction.people.some(person => previousName(person) !== currentName(person)))) {
-                    closeReactorList();
-                }
-            }
-        }
+        reconcileReactorList(previouslyVisible, visibilityChanged || previous?.commentMode !== newest.review.commentMode);
         nextBeforeSeq = newest.nextBeforeSeq;
         if (nextBeforeSeq === null) {
             reconcileMissingDrafts(previouslyVisible, 'all');
