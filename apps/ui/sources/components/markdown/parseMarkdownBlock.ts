@@ -13,7 +13,6 @@ export type {
     MarkdownTableCellSource,
     MarkdownTableSource,
 } from './parseMarkdownBlockCore';
-export { readMarkdownOption } from './parseMarkdownBlockCore';
 
 const markdownUiImagePolicy = {
     apply: applyEnrichedMarkdownImagePolicy,

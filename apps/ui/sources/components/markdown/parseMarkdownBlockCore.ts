@@ -4,6 +4,7 @@ import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
 import { readMarkdownLineContent } from './markdownLineContent';
 import { isClosingCodeFence, parseOpeningCodeFence } from './markdownCodeFence';
+import { MARKDOWN_OPTIONS_CLOSE, MARKDOWN_OPTIONS_OPEN, readMarkdownOption } from './markdownOptions';
 
 const TABLE_SEPARATOR_RE = /^[|\s\-:=]*$/;
 const NUMBERED_LIST_RE = /^(\s*)(\d+)\.\s+(.*)$/;
@@ -230,21 +231,6 @@ export function parseMarkdownTableSources(markdown: string, policy: MarkdownLink
     return parseMarkdownBlockContent(markdown, {}, policy).tableSources;
 }
 
-/** Only a complete, dedicated option line is an interactive choice. */
-export function readMarkdownOption(line: string): string | null {
-    const trimmed = line.trim();
-    if (
-        trimmed.length >= 17
-        && trimmed.charCodeAt(0) === 60
-        && trimmed.startsWith('<option>')
-        && trimmed.endsWith('</option>')
-        && !trimmed.includes('\n')
-    ) {
-        return trimmed.slice(8, -9);
-    }
-    return null;
-}
-
 type BlockSpanProjection = (text: string, header: boolean) => MarkdownSpan[];
 
 export function parseMarkdownBlock(
@@ -367,13 +353,13 @@ export function parseMarkdownBlockContent(
 
         // Options block
         if (optionsEnabled && trimmed.charCodeAt(0) === 60) {
-            const hasOptionsWrapper = trimmed.startsWith('<options>');
+            const hasOptionsWrapper = trimmed.startsWith(MARKDOWN_OPTIONS_OPEN);
             const firstOption = readMarkdownOption(trimmed);
             if (hasOptionsWrapper || firstOption !== null) {
                 const items: string[] = firstOption === null ? [] : [firstOption];
                 while (index < lines.length) {
                     const nextLine = readLine(index);
-                    if (nextLine.trim() === '</options>') {
+                    if (nextLine.trim() === MARKDOWN_OPTIONS_CLOSE) {
                         index++;
                         break;
                     }

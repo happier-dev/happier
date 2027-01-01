@@ -1,4 +1,5 @@
 import { readMarkdownLineContent } from '../markdownLineContent';
+import { MARKDOWN_OPTIONS_OPEN } from '../markdownOptions';
 
 type OrderedListMarker = Readonly<{
     indent: string;
@@ -179,7 +180,7 @@ function isHardBlockBoundary(line: string, leadingSpaces: number): boolean {
     }
     const trimmed = line.trim();
     if (!trimmed) return false;
-    return trimmed.startsWith('<options>');
+    return trimmed.startsWith(MARKDOWN_OPTIONS_OPEN);
 }
 
 function isBlockBoundary(line: string, leadingSpaces: number): boolean {
@@ -192,7 +193,7 @@ function isBlockBoundary(line: string, leadingSpaces: number): boolean {
     const trimmed = line.trim();
     if (!trimmed) return false;
     const firstTrimmed = trimmed.charCodeAt(0);
-    if (firstTrimmed === 60 && trimmed.startsWith('<options>')) return true; // '<'
+    if (firstTrimmed === 60 && trimmed.startsWith(MARKDOWN_OPTIONS_OPEN)) return true; // '<'
     if (firstTrimmed !== 42 && firstTrimmed !== 95) return false; // '*', '_'
     return boldLineBoundaryPattern.test(trimmed);
 }

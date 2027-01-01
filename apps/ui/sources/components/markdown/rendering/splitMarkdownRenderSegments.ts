@@ -1,5 +1,5 @@
 import { parseMarkdownBlockSource } from '../streaming/parseMarkdownBlockSource';
-import { readMarkdownOption } from '../parseMarkdownBlock';
+import { MARKDOWN_OPTION_OPEN, MARKDOWN_OPTIONS_OPEN, readMarkdownOption } from '../markdownOptions';
 import { preprocessStreamingMarkdown } from '../streaming/preprocessStreamingMarkdown';
 import {
     markdownReferenceDefinitionPrefix,
@@ -68,8 +68,8 @@ function isSpecialSource(source: LocatedMarkdownBlockSource, imagesEnabled = fal
     if (source.container || source.codeBlock) return true;
     if (source.incompleteKind) return true;
     return source.blockType === 'FencedCode'
-        || source.blockType === 'Table' || source.source.trimStart().startsWith('<options>')
-        || (source.source.includes('<option>') && source.source.split('\n').some((line) => readMarkdownOption(line) !== null));
+        || source.blockType === 'Table' || source.source.trimStart().startsWith(MARKDOWN_OPTIONS_OPEN)
+        || (source.source.includes(MARKDOWN_OPTION_OPEN) && source.source.split('\n').some((line) => readMarkdownOption(line) !== null));
 }
 
 function buildGroupMarkdown(markdown: string, sources: readonly LocatedMarkdownBlockSource[]): string {

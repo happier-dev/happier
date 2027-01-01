@@ -40,6 +40,55 @@ describe('splitMarkdownRenderSegments', () => {
         expect(prose.map((segment) => segment.type)).toEqual(['enriched-markdown']);
     });
 
+    it.each(['static', 'streaming'] as const)('renders indented choices across blank lines in %s mode', (streamingMode) => {
+        const partial = [
+            '    <options>',
+            '    <option>Literal example</option>',
+            '    </options>',
+            '',
+            'What next?',
+            '',
+            '<options>',
+            '',
+            '    <option>Run `npm test`</option>',
+            '    <option>Stop</option>',
+        ].join('\n');
+        const previousSegments = splitMarkdownRenderSegments({ markdown: partial, streamingMode });
+        const complete = partial + '\n\n</options>';
+        const settledSegments = splitMarkdownRenderSegments({
+            markdown: complete,
+            streamingMode,
+            previousSegments,
+        });
+        const segments = splitMarkdownRenderSegments({
+            markdown: complete + '\nUse this to continue.',
+            streamingMode,
+            previousSegments: settledSegments,
+        });
+        const blocks = segments.flatMap((segment) => segment.type === 'special-block' ? segment.blocks : []);
+        expect(blocks.filter((block) => block.type === 'options')).toEqual([
+            { type: 'options', items: ['Run `npm test`', 'Stop'] },
+        ]);
+        expect(blocks).toContainEqual({
+            type: 'code-block',
+            language: null,
+            content: '<options>\n<option>Literal example</option>\n</options>',
+        });
+        expect(blocks.flatMap((block) => block.type === 'text' ? block.content.map((span) => span.text) : []))
+            .toContain('Use this to continue.');
+    });
+
+    it('does not close a choice wrapper with a tag inside indented code', () => {
+        const segments = splitMarkdownRenderSegments({
+            markdown: '<options>\n\n    <option>Literal</option>\n    </options>',
+            streamingMode: 'static',
+        });
+        const blocks = segments.flatMap((segment) => segment.type === 'special-block' ? segment.blocks : []);
+        expect(blocks).toEqual([
+            { type: 'code-block', language: null, content: '<option>Literal</option>\n</options>' },
+        ]);
+    });
+
     it('reuses segment arrays for unchanged markdown and rendering mode', () => {
         const markdown = [
             '## Long section',

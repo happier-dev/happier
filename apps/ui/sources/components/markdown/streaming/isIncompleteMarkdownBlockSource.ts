@@ -1,3 +1,5 @@
+import { MARKDOWN_OPTIONS_CLOSE, MARKDOWN_OPTIONS_OPEN } from '../markdownOptions';
+
 export type IncompleteMarkdownBlockKind = 'options' | 'table';
 
 function isTableSeparator(line: string): boolean {
@@ -10,8 +12,8 @@ export function readIncompleteMarkdownBlockKind(source: string): IncompleteMarkd
     const firstLine = firstBreak < 0 ? source : source.slice(0, firstBreak);
 
     const trimmedFirstLine = firstLine.trim();
-    if (trimmedFirstLine.startsWith('<options>')) {
-        const closed = firstBreak >= 0 && source.slice(firstBreak + 1).split('\n').some((line) => line.trim() === '</options>');
+    if (trimmedFirstLine.startsWith(MARKDOWN_OPTIONS_OPEN)) {
+        const closed = firstBreak >= 0 && source.slice(firstBreak + 1).split('\n').some((line) => line.trim() === MARKDOWN_OPTIONS_CLOSE);
         return closed ? null : 'options';
     }
 

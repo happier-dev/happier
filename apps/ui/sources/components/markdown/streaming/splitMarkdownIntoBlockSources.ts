@@ -1,6 +1,7 @@
 import { parseMarkdownSyntax } from '../markdownSyntax';
 import { readMarkdownReferenceDefinitions } from '../markdownReferenceSyntax';
 import type { MarkdownBlock } from '../parseMarkdown';
+import { MARKDOWN_OPTIONS_CLOSE, MARKDOWN_OPTIONS_OPEN, readMarkdownOption } from '../markdownOptions';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
@@ -40,6 +41,19 @@ export function markdownReferenceDefinitionPrefix(definitions: string): string {
     return definitions ? `${definitions}\n\n` : '';
 }
 
+function findOptionsContinuation(markdown: string, opener: ReturnType<typeof parseMarkdownSyntax>['topNode']) {
+    for (let node = opener.nextSibling; node; node = node.nextSibling) {
+        const lines = markdown.slice(node.from, node.to).trimEnd().split('\n');
+        const close = lines.findIndex((line) => line.trim() === MARKDOWN_OPTIONS_CLOSE);
+        const choices = close < 0 ? lines : lines.slice(0, close);
+        if (choices.some((line) => line.trim() && readMarkdownOption(line) === null)) break;
+        // An HTML block can also contain prose after the closing tag. Keep that
+        // source for the block renderer, as with a wrapper without blank lines.
+        if (close >= 0) return node.name === 'HTMLBlock' ? node : null;
+    }
+    return null;
+}
+
 /** One grammar owns boundaries for both grouped rendering and source-range measurement. */
 export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
     const tree = parseMarkdownSyntax(markdown);
@@ -48,7 +62,19 @@ export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSo
     for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
         if (node.name === 'LinkReference') continue;
         const sourceStart = markdown.lastIndexOf('\n', node.from - 1) + 1;
-        const source = markdown.slice(sourceStart, node.to);
+        let source = markdown.slice(sourceStart, node.to);
+        let lastNode = node;
+        let incompleteKind = node.name === 'FencedCode' ? null : readIncompleteMarkdownBlockKind(source);
+        if (node.name === 'HTMLBlock' && incompleteKind === 'options' && source.split('\n', 1)[0]?.trim() === MARKDOWN_OPTIONS_OPEN) {
+            // Markdown splits HTML at a blank line. Rejoin a complete choice wrapper only when
+            // the following blocks contain dedicated option lines and its closing tag.
+            const continuation = findOptionsContinuation(markdown, node);
+            if (continuation) {
+                source = markdown.slice(sourceStart, continuation.to);
+                lastNode = continuation;
+                incompleteKind = null;
+            }
+        }
         const imageBlock = readImageParagraph(markdown, node);
         sources.push({
             index: sources.length,
@@ -57,12 +83,13 @@ export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSo
             blockType: node.name,
             referenceDefinitions,
             // The fence parser marks an unclosed code block itself.
-            incompleteKind: node.name === 'FencedCode' ? null : readIncompleteMarkdownBlockKind(source),
+            incompleteKind,
             ...(imageBlock ? { imageBlock } : {}),
             ...((node.name === 'BulletList' || node.name === 'OrderedList' || node.name === 'Blockquote') && containsMarkdownCode(node)
                 ? { container: readMarkdownContainerBlock(markdown, node, referenceDefinitions) } : null),
             ...(node.name === 'CodeBlock' ? { codeBlock: readMarkdownCodeBlock(markdown, node) } : null),
         });
+        node = lastNode;
     }
     return sources;
 }
