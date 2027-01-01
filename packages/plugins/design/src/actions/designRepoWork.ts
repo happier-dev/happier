@@ -11,11 +11,11 @@ import {
     createDesignPackageAssetV1, includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
-    collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
+    computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
 import {
-    collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
+    collectDesignFrameAssetIds, collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
     setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
@@ -637,7 +637,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         // A prefetch hint can lag an external HTML edit. Preserve it until this save changes the bindings.
         let assetIds = entry?.assetIds;
         if (!entry || changedAssets?.size) {
-            const boundAssets = collectDesignFrameAssetIds(next);
+            const boundAssets = collectDesignFrameAssetIds(next).sort();
             assetIds = boundAssets.length ? boundAssets : undefined;
         }
         return { next, old, entry, html, css, meta, assetIds };

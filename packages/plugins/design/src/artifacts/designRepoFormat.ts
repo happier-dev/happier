@@ -7,7 +7,7 @@ import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.
 import { escapeDesignMarkupText, inlineDesignCascade, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
 import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, repoPreservesBreaks, type DesignStylesV1 } from './designMarkup.js';
 import { DesignPackageFontFacesV1Schema } from './designPackageV1.js';
-import { DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
+import { collectDesignFrameAssetIds, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from './designWorkV1.js';
 
 const utf8 = new TextEncoder();
 const readUtf8 = new TextDecoder('utf-8', { fatal: true });
@@ -70,14 +70,6 @@ export function encodeDesignRepoManifest(value: DesignRepoManifest, eol: Eol = '
     return utf8.encode(JSON.stringify(ordered, null, 2).replaceAll('\n', eol) + eol);
 }
 
-export function collectDesignFrameAssetIds(frame: DesignFrameV1): string[] {
-    const ids = new Set<string>();
-    for (const node of Object.values(frame.layerTree.nodes)) {
-        if (node.kind === 'element' && node.assetId !== undefined) ids.add(node.assetId);
-    }
-    return [...ids].sort();
-}
-
 export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): DesignRepoManifest['frames'] {
     const paths = createPortablePathCollisionRegistry();
     return Object.fromEntries(Object.keys(frames).sort().map(id => {
@@ -89,7 +81,7 @@ export function createDesignRepoFrameEntries(frames: DesignWorkV1['frames']): De
             file = `${stem}.html`;
             for (let suffix = 2; paths.add(file, 'file') !== null; suffix++) file = `${stem}-${suffix}.html`;
         }
-        const assetIds = collectDesignFrameAssetIds(frame);
+        const assetIds = collectDesignFrameAssetIds(frame).sort();
         return [id, { id, viewportId: frame.viewportId, modeId: frame.modeId, file,
             ...(frame.stylesheet ? { stylesheetFile: file.replace(/\.html$/u, '.css') } : {}),
             ...(assetIds.length ? { assetIds } : {}) }];

@@ -28,7 +28,7 @@ import { designId } from '../artifacts/designMarkup.js';
 import { createDesignMediaSourceAsset, decodeDesignImageAsset, DESIGN_RASTER_MIME_TYPES, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designProjectFiling, designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
 import { collectDesignFontFaces, designFrameFontTokens } from '../artifacts/designFontClosure.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mergeDesignWorkMedia,
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, includeDesignWorkAssetIds, mergeDesignWorkMedia,
     type DesignPackageAssetV1, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { designRepoBuildArtifactId, readDesignRepoBuildSource, requireEditableDesignArtifact, withoutRepoBuildHistory } from '../artifacts/designRepoBuildSource.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
@@ -39,7 +39,7 @@ import { findDesignLayers } from '../artifacts/designCode.js';
 import { exportDesignCode, type DesignCodeExportFormat } from '../artifacts/designExport.js';
 import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
-import { deepestIssue,
+import { collectDesignFrameAssetIds, deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
     DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
@@ -743,26 +743,27 @@ const putDesignFrameWithFontSourceInput = putDesignFrameInput.extend({
 type PutDesignFrame = z.output<typeof putDesignFrameInput>;
 type PutDesignFrameWithFontSource = z.output<typeof putDesignFrameWithFontSourceInput>;
 
-async function missingDesignFrameFonts(context: PluginAccountActionContext, basis: OpenArtifactWork,
+async function missingDesignFrameMedia(context: PluginAccountActionContext, basis: OpenArtifactWork,
     frame: PutDesignFrame['frame'], source: PutDesignFrameWithFontSource['fontSource']): Promise<DesignParameterMedia | undefined> {
     const origin = await openDesignWorkRevision(context, source.ref, source.revision);
     if (!origin.media) return undefined;
     const installedFaces = new Set(basis.media?.fontFaces.map(fontFaceIdentityKey));
-    const tokens = designFrameFontTokens(frame.modeId, origin.work.themeModes);
+    const tokens = designFrameFontTokens(undefined, origin.work.themeModes);
     const fontFaces = collectDesignFontFaces(origin.media.fontFaces, [frame], tokens)
         .filter(face => !installedFaces.has(fontFaceIdentityKey(face)));
-    if (!fontFaces.length) return undefined;
     const assets = new Map<string, DesignPackageAssetV1>();
-    for (const { assetId } of fontFaces) {
-        const incoming = origin.media.assets.get(assetId)!;
+    const assetIds = new Set([...collectDesignFrameAssetIds(frame), ...fontFaces.map(face => face.assetId)]);
+    for (const assetId of assetIds) {
+        const incoming = origin.media.assets.get(assetId);
+        if (!incoming) continue;
         const installed = basis.media?.assets.get(assetId);
         if (installed && (installed.mime !== incoming.mime || installed.bytes.length !== incoming.bytes.length
             || installed.bytes.some((byte, index) => byte !== incoming.bytes[index]))) {
             conflict(source.revision, basis.artifact.revision);
         }
-        assets.set(assetId, installed ?? incoming);
+        if (!installed || !basis.work.assets.includes(assetId)) assets.set(assetId, installed ?? incoming);
     }
-    return { assets, fontFaces };
+    return assets.size || fontFaces.length ? { assets, fontFaces } : undefined;
 }
 
 /** Preserve the existing linked frames' base widths before the first fixed size is stored. */
@@ -794,8 +795,9 @@ export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWit
     const { frameRevision } = frame;
     checkScene?.(work);
     if ('artifact' in basis) {
-        const media = fontSource && await missingDesignFrameFonts(context, basis, frame, fontSource);
-        return { ...await save(context, basis, work, undefined, media), frameRevision };
+        const media = fontSource && await missingDesignFrameMedia(context, basis, frame, fontSource);
+        const snapshot = media ? includeDesignWorkAssetIds(work, media.assets.keys()) : work;
+        return { ...await save(context, basis, snapshot, undefined, media), frameRevision };
     }
     return save(context, basis, work);
 }

@@ -29,7 +29,7 @@ import {
     DesignPanelVariantOutcomesSchema,
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
-    designImprovementFontSource,
+    designImprovementMediaSource,
     designPanelReviewBasisDisclosure,
     type DesignPanelImproveReviewBasis,
     designPanelJsonSchema,
@@ -164,7 +164,7 @@ export const designPanelResultActions = {
                     const expectedRevision = saveRevision ?? bestRevision;
                     const saved = await writeDesignFrame({
                         ref: source.ref, expectedRevision, frame, title,
-                        ...designImprovementFontSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
+                        ...designImprovementMediaSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
                     }, context, work => {
                         if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, source.frameId), panelImproveFrameEnvironment(work, source.frameId))) {
                             conflict(bestRevision, expectedRevision);

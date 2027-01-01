@@ -77,13 +77,19 @@ export const DesignWorkV1Schema = z.strictObject({
 });
 export type DesignWorkV1 = z.infer<typeof DesignWorkV1Schema>;
 
+export function collectDesignFrameAssetIds(frame: Pick<DesignFrameV1, 'layerTree'>): string[] {
+    const ids = new Set<string>();
+    for (const node of Object.values(frame.layerTree.nodes)) {
+        if (node.kind === 'element' && node.assetId !== undefined) ids.add(node.assetId);
+    }
+    return [...ids];
+}
+
 /** Byte operands directly referenced by the Work's frames, defaults or registered font faces. */
 export function collectDesignSceneAssetIds(work: DesignWorkV1, fontFaces: readonly Readonly<{ assetId: string }>[] = []) {
     const assets = new Set(fontFaces.map(face => face.assetId));
-    for (const { layerTree } of Object.values(work.frames)) {
-        for (const node of Object.values(layerTree.nodes)) {
-            if (node.kind === 'element' && node.assetId !== undefined) assets.add(node.assetId);
-        }
+    for (const frame of Object.values(work.frames)) {
+        for (const id of collectDesignFrameAssetIds(frame)) assets.add(id);
     }
     for (const parameter of work.parameters ?? []) {
         if (parameter.kind === 'image' && parameter.defaultAssetId) assets.add(parameter.defaultAssetId);

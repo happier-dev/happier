@@ -8,7 +8,7 @@ import { DiscussionCreateInputV1Schema, WorkflowInvocationListResultV1Schema } f
 
 import { collectDesignFontFamilies, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema } from '../artifacts/designMarkup.js';
-import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignFrameAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
 export const DesignExplorationModeSchema = z.enum(['approaches', 'styles']);
 export type DesignExplorationMode = z.infer<typeof DesignExplorationModeSchema>;
@@ -90,11 +90,12 @@ export const DesignPanelImproveBestSchema = z.strictObject({
     saveRevision: z.optional(ArtifactRevisionV1Schema),
 });
 
-/** A draft with font references can need media from the revision it was drawn on. */
-export function designImprovementFontSource(draft: DesignWorkV1, frameId: string,
+/** A draft can need images or fonts from the exact revision it was drawn on. */
+export function designImprovementMediaSource(draft: DesignWorkV1, frameId: string,
     origin: Pick<z.infer<typeof DesignPanelImproveBestSchema>, 'ref' | 'revision'>) {
     const frame = draft.frames[frameId];
-    return frame && collectDesignFontFamilies([frame], designFrameFontTokens(frame.modeId, draft.themeModes)).size
+    return frame && (collectDesignFrameAssetIds(frame).length
+        || collectDesignFontFamilies([frame], designFrameFontTokens(undefined, draft.themeModes)).size)
         ? { fontSource: origin } : {};
 }
 
