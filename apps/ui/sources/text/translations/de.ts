@@ -19472,7 +19472,7 @@ settingsSession: {
         actions: {
             removeMachine: 'Rechner entfernen',
             removeMachineSubtitle: 'Entzieht diesem Rechner den Zugriff und entfernt ihn aus deinem Konto.',
-            removeMachineConfirmBody: 'Bei einem über das Terminal gekoppelten Rechner meldet das Entfernen den Rechner aus deinem Konto ab und entzieht ihm die Zugriffsschlüssel und Automations-Zuweisungen. Bereits heruntergeladene Daten bleiben auf dem Rechner. Falls vorhanden, bleiben der Dienstbenutzer, die Administratorregel und laufende Apps auf dem Rechner. Du kannst dich später über die CLI wieder anmelden. Die Happier-App auf diesem Rechner hat eine eigene Anmeldung, melde dich also auch dort ab.',
+            removeMachineConfirmBody: 'Der Rechner wird aus deinem Konto abgemeldet und seine offenen Sessions enden. Automations, die nur dort laufen, pausieren. Dateien und laufende Apps bleiben. Falls installiert, bleibt auch der Hintergrunddienst von Happier; du entfernst ihn dort mit happier service uninstall. Um den Rechner später wieder hinzuzufügen, melde dich auf ihm an. Die Happier-App dort bleibt angemeldet, bis du dich in der App abmeldest.',
             removeMachineAlreadyRemoved: 'Dieser Rechner wurde bereits aus deinem Konto entfernt.',
         },
         replacementRepair: {

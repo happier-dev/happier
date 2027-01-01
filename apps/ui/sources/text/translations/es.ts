@@ -19293,7 +19293,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Revoca esta máquina y la elimina de tu cuenta.",
         removeMachineConfirmBody:
-          "Al eliminar un equipo vinculado desde la terminal, se cierra su sesión en tu cuenta y se revocan sus claves de acceso y asignaciones de automatización. El equipo conserva lo que ya descargó. Si los hay, el usuario del servicio, la regla de administrador y las aplicaciones en ejecución permanecen en el equipo. Puedes volver a conectarla iniciando sesión de nuevo desde el CLI. La app de Happier de ese equipo tiene su propia sesión, así que ciérrala también allí.",
+          "El equipo sale de tu cuenta y sus sesiones sin terminar se cierran. Las automatizaciones que solo se ejecutan ahí se pausan. Los archivos y las apps en ejecución se quedan. También el servicio en segundo plano de Happier, si está instalado; para quitarlo, ejecuta happier service uninstall en el equipo. Para volver a añadirlo más adelante, inicia sesión en él. La app de Happier sigue conectada ahí hasta que cierres sesión en ella.",
         removeMachineAlreadyRemoved:
           "Esta máquina ya se ha eliminado de tu cuenta.",
       },

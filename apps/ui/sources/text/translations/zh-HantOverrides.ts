@@ -16323,7 +16323,7 @@ settingsSession: {
         actions: {
             removeMachine: '移除機器',
             removeMachineSubtitle: '撤銷此機器並將其從你的帳戶中移除。',
-            removeMachineConfirmBody: '移除透過終端機配對的電腦會將它從你的帳戶登出，並撤銷其存取金鑰和自動化指派。電腦上已下載的內容會保留。如果電腦上有服務使用者、管理員規則或執行中的應用程式，它們會保留。你之後可以在 CLI 再次登入來重新連線。那台電腦上的 Happier 應用程式有自己的登入，請在那裡也登出。',
+            removeMachineConfirmBody: '這台電腦會登出你的帳戶，未完成的工作階段會結束。只在它上面執行的自動化會暫停。檔案和執行中的應用程式會保留。如果裝有 Happier 的背景服務，它也會保留；要移除它，請在那台電腦上執行 happier service uninstall。之後想重新加入，在那台電腦上登入即可。那裡的 Happier 應用程式會保持登入，直到你在應用程式裡登出。',
             removeMachineAlreadyRemoved: '此機器已從你的帳戶中移除。',
         },
         replacementRepair: {

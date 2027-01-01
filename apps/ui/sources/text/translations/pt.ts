@@ -19397,7 +19397,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Revoga esta máquina e a remove da sua conta.",
         removeMachineConfirmBody:
-          "Remover um computador pareado pelo terminal encerra a sessão dele na sua conta e revoga suas chaves de acesso e atribuições de automação. O computador mantém o que já baixou. Se estiverem presentes, o usuário de serviço, a regra de administrador e os apps em execução permanecem no computador. Você pode reconectá-la mais tarde entrando novamente pelo CLI. O app Happier nesse computador tem um login próprio, então saia dele também.",
+          "O computador sai da sua conta e as sessões não concluídas dele terminam. As automações que só rodam nele são pausadas. Os arquivos e os apps em execução ficam. O serviço em segundo plano do Happier também, se estiver instalado; para removê-lo, execute happier service uninstall no computador. Para adicionar o computador de novo mais tarde, entre na conta por ele. O app Happier continua conectado ali até você sair no próprio app.",
         removeMachineAlreadyRemoved:
           "Esta máquina já foi removida da sua conta.",
       },

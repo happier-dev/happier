@@ -31,7 +31,7 @@ describe('the shared Action approval presentation owner', () => {
             actionId: MACHINE_REMOVE_ACTION_ID_V1, actionArgs: { machineId: 'vps' },
         });
         expect(summary).toBe(t('machine.actions.removeMachineConfirmBody'));
-        expect(summary).toMatch(/service user.*administrator rule.*running apps.*stay on the computer/i);
+        expect(summary).toMatch(/running apps stay.*background service.*happier service uninstall/i);
     });
 
     it('translates the approval labels, choices and file size people read in German', async () => {

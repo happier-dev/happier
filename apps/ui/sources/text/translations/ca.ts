@@ -18286,7 +18286,7 @@ settingsSession: {
           actions: {
               removeMachine: 'Elimina la màquina',
               removeMachineSubtitle: 'Revoca aquesta màquina i la elimina del teu compte.',
-              removeMachineConfirmBody: 'Si has vinculat aquest ordinador des del terminal, eliminar-lo en tanca la sessió del teu compte i revoca les claus d’accés i les assignacions d’automatització. Conserva tot el que ja ha baixat. Si n’hi ha, l’usuari del servei, la regla d’administrador i les aplicacions en execució es queden a l’ordinador. Pots reconnectar-la més endavant iniciant sessió de nou des del CLI. L’app Happier d’aquell ordinador té la seva pròpia sessió, així que tanca-la també allà.',
+              removeMachineConfirmBody: 'L’ordinador surt del teu compte i les seves sessions inacabades finalitzen. Les automatitzacions que només s’executen allà es posen en pausa. Els fitxers i les apps en execució s’hi queden. També el servei en segon pla de Happier, si està instal·lat; per treure’l, executa-hi happier service uninstall. Per tornar a afegir l’ordinador més endavant, inicia-hi sessió. L’app Happier hi continua connectada fins que en tanquis la sessió.',
               removeMachineAlreadyRemoved: 'Aquesta màquina ja s’ha eliminat del teu compte.',
           },
           replacementRepair: {

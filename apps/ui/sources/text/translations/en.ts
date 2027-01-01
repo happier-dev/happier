@@ -21656,7 +21656,7 @@ const enMachine = {
     removeMachineSubtitle:
       'Revokes this machine and removes it from your account.',
     removeMachineConfirmBody:
-      'Removing a terminal-paired computer signs it out of your account and revokes its access keys and automation assignments. Dependent Automations pause, waiting Runs that can no longer execute are cancelled, and possibly-started Runs are marked Outcome uncertain. It keeps anything it already downloaded. If present, the service user, administrator rule, and running apps stay on the computer. You can reconnect later by signing in again from the CLI. The Happier app on that computer has its own sign-in, so sign out there too.',
+      'This signs the computer out of your account and ends its unfinished Sessions. Automations that only run there pause. Files and running apps stay. So does Happier’s background service, if installed; run happier service uninstall there to remove it. To add the computer again, sign in on it. Its Happier app stays signed in until you sign out there.',
     removeMachineAlreadyRemoved:
       'This machine has already been removed from your account.',
   },

@@ -19118,7 +19118,7 @@ settingsSession: {
         removeMachineSubtitle:
           "Cofa uprawnienia tej maszyny i usuwa ją z Twojego konta.",
         removeMachineConfirmBody:
-          "Usunięcie komputera sparowanego przez terminal wyloguje go z Twojego konta i cofnie jego klucze dostępu oraz przypisania automatyzacji. Komputer zachowa to, co już pobrał. Jeśli istnieją, użytkownik usługi, reguła administratora i uruchomione aplikacje pozostaną na komputerze. Możesz połączyć ją ponownie, logując się jeszcze raz z CLI. Aplikacja Happier na tym komputerze ma osobne logowanie, więc wyloguj się także tam.",
+          "Komputer zostanie wylogowany z Twojego konta, a jego niedokończone sesje się zakończą. Automatyzacje, które działają tylko na nim, zostaną wstrzymane. Pliki i uruchomione aplikacje zostaną. Zostanie też usługa Happier w tle, jeśli jest zainstalowana; usuniesz ją na nim poleceniem happier service uninstall. Aby później dodać komputer ponownie, zaloguj się na nim. Aplikacja Happier pozostanie tam zalogowana, dopóki się w niej nie wylogujesz.",
         removeMachineAlreadyRemoved:
           "Ta maszyna została już usunięta z Twojego konta.",
       },
