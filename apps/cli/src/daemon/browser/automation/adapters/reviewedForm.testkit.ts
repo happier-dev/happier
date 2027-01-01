@@ -1,4 +1,3 @@
-/// <reference lib="dom" />
 import type { BrowserAutomationActionRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { LoopbackWebSocketJsonClientV1 } from '../../../../plugins/runtime/exec/privateContract';
 
@@ -17,7 +16,8 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  */
 export async function createReviewedFormPage(snapshotFields?: Parameters<typeof createSnapshotMaskingFixture>[0]) {
   type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void; dispatchEvent(event: unknown): boolean;
-    form?: { requestSubmit(): void } | null; tagName: string; type?: string };
+    form?: { requestSubmit(): void } | null; tagName: string; type?: string; selectionStart?: number | null; selectionEnd?: number | null;
+    setRangeText?(text: string, start: number, end: number, mode: 'end'): void };
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen, each at a place of its own.
   const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } };
     document: { body: { innerHTML: string }; activeElement: PageElement | null; elementFromPoint: unknown; querySelectorAll(selector: string): ArrayLike<PageElement> } };
@@ -55,10 +55,10 @@ export async function createReviewedFormPage(snapshotFields?: Parameters<typeof 
       const { id, method, params } = message as { id: number; method: string; params?: Record<string, unknown> };
       if (method === 'Input.insertText' && typeof params?.text === 'string') {
         // Model Chromium's delivery to the focused text input at the CDP boundary.
-        const input = document.activeElement;
-        if (input instanceof HTMLInputElement) {
-          input.setRangeText(params.text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
-          input.dispatchEvent(new Event('input', { bubbles: true }));
+        const input = page.document.activeElement;
+        if (input?.tagName === 'INPUT') {
+          input.setRangeText?.(params.text, input.selectionStart ?? 0, input.selectionEnd ?? 0, 'end');
+          input.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('input', { bubbles: true }));
         }
       } else if (method.startsWith('Input.')) deliver(params);
       const result = method === 'Target.createTarget' ? { targetId: 'target' }
