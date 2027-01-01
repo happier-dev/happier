@@ -2328,11 +2328,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { result, pageId };
   }
 
-  async function createPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
-    const saved = await sendPage(snapshot, refuse);
-    return saved && await adoptMutation(saved.result, undefined, undefined, refuse) ? saved.pageId : null;
-  }
-
   /** One page through the write queue; resolves with it once the reopened Work shows it (the editor opens it). */
   function addPage() {
     let pageId: string | undefined;
@@ -2346,11 +2341,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** A frame on a page (the Work's first page is made first when it has none), optionally seeded with layers. */
   function createFrame(pageId: string | null, layerTree?: DesignLayerTreeV1) {
     const frameId = globalThis.crypto.randomUUID();
+    let parentId = pageId;
     return enqueueReopeningMutation(async (refuse, snapshot) => {
-      const parentId = pageId !== null && snapshot.nodes[pageId] ? pageId : await createPage(snapshot, refuse);
-      if (parentId === null) {
-        if (!repo) await reopen();
-        return;
+      if (parentId === null || !snapshot.nodes[parentId]) {
+        const saved = await sendPage(snapshot, refuse);
+        if (!saved) {
+          if (!repo) await reopen();
+          return;
+        }
+        parentId = saved.pageId;
+        if (!await adoptMutation(saved.result, undefined, undefined, refuse)) return;
       }
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
         ...mutationBasis(), frame: { frameId, layerTree: layerTree ?? { roots: [], nodes: {} }, stylesheet: '', styles: {} },

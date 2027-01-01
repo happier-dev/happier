@@ -6407,8 +6407,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
-        mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ blank = false, duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+        blank?: boolean; mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; beforePersist?: () => void; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         fill?: boolean; browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -6453,6 +6453,11 @@ describe('Studio editing commands', () => {
         }
         if (orderedPadding === 'frame') frame.styles = { ...frame.styles, 'padding-left': '10px', padding: '30px' };
         if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
+        if (blank) {
+            work.roots = [];
+            work.nodes = {};
+            work.frames = {};
+        }
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
@@ -7141,6 +7146,44 @@ describe('Studio editing commands', () => {
         await press('Remove background');
         expect(infer).toHaveBeenCalledOnce();
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+    });
+
+    it('reuses the acknowledged first page when the first frame needs a Retry', async () => {
+        const f = await studio({ blank: true, observeSaves: 'plain' });
+        const run = f.executeAction.getMockImplementation()!;
+        let refuseFrame = true;
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.frame && refuseFrame) {
+                refuseFrame = false;
+                throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+            }
+            return run(id, value, options);
+        });
+        expect(f.scene().roots).toEqual([]);
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Frame"]')!.click());
+        await act(async () => {
+            const canvas = f.host.querySelector('.dce-canvas')!;
+            for (const type of ['pointerdown', 'pointerup']) {
+                const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: 300, clientY: 300, button: 0 });
+                Object.defineProperty(event, 'pointerId', { value: 1 });
+                canvas.dispatchEvent(event);
+            }
+        });
+        expect(f.persist).toHaveBeenCalledOnce();
+        const pageId = f.scene().roots[0]!;
+        expect(f.scene().nodes[pageId]?.children).toEqual([]);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await f.reload();
+        const scene = f.scene();
+        expect(scene.roots).toEqual([pageId]);
+        const frameIds = Object.keys(scene.frames);
+        expect(frameIds).toHaveLength(1);
+        expect(scene.nodes[pageId]!.children).toEqual(frameIds);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 2 })).work.roots).toEqual([pageId]);
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 3 })).work.roots).toEqual([pageId]);
     });
 
     it('keeps the peer version on an ordinary Retry until Studio warns about replacement', async () => {
