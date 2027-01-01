@@ -1157,14 +1157,17 @@ describe('Social scheduled publication', () => {
         const selected = { ...account, service: { ...account.service, localId: 'facebook-pages' } };
         const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
         const scheduledPostId = 'facebook-video-post';
-        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Clip' }], scheduledAt: 2000,
-            automationId: 'automation-1', siteId: 'site-1', outcome: null }, { expectedRevision: 'absent' });
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'First' }, { text: 'Clip' }], scheduledAt: 2000,
+            automationId: 'automation-1', siteId: 'site-1',
+            outcome: { status: 'partial', posts: [{ id: 'first', url: 'https://facebook.com/first' }],
+                failedIndex: 1, publishedAt: 1000, cause: { code: 'rate_limited' } } }, { expectedRevision: 'absent' });
+        let recovering = false;
         const calls: HttpRequest[] = [];
         const http = { async request(request: HttpRequest) {
             calls.push(request);
             if (request.method === 'POST') return { status: 200, headers: {}, finalUrl: request.url,
                 body: Buffer.from(JSON.stringify({ id: 'video-1' })) };
-            if (calls.length === 2) throw new Error('status response lost');
+            if (!recovering) throw new Error('status response lost');
             return { status: 200, headers: {}, finalUrl: request.url, body: Buffer.from(JSON.stringify(observed)) };
         } };
         const signal = new AbortController().signal;
@@ -1180,16 +1183,21 @@ describe('Social scheduled publication', () => {
         };
         const due = { scheduledPostId, automationId: 'automation-1', siteId: 'site-1', teamId: null,
             scheduledFor: 2000, occurrenceKey: scheduledCause.occurrenceKey };
+        await expect(executeHostedScheduledPost({ ...due, manual: true }, execution))
+            .resolves.toMatchObject({ status: 'outcome_unknown', posts: [{ id: 'first' }] });
+        recovering = true;
+        const recovery = { ...execution, invokedAtMs: 3000 };
         if (observed.published === true) {
-            await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'published',
-                posts: [{ id: 'video-1' }] });
+            await expect(executeHostedScheduledPost(due, recovery)).resolves.toMatchObject({ status: 'published',
+                posts: [{ id: 'first' }, { id: 'video-1' }] });
         } else if (observed.status.video_status === 'error') {
-            await expect(executeHostedScheduledPost(due, execution)).rejects.toMatchObject({ code: 'verified_unsent' });
+            await expect(executeHostedScheduledPost(due, recovery)).rejects.toMatchObject({ code: 'verified_unsent' });
         } else {
-            await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'outcome_unknown' });
+            await expect(executeHostedScheduledPost(due, recovery)).resolves.toMatchObject({ status: 'outcome_unknown' });
         }
         expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
-        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({ status: observed.published ? 'published'
+        expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({ publishedAt: 1000,
+            status: observed.published ? 'published'
             : observed.status.video_status === 'error' ? 'failed' : 'outcome_unknown',
             ...(observed.status.video_status === 'processing' ? { container: { id: 'video-1' } } : {}) });
       }
@@ -1276,6 +1284,7 @@ describe('Social scheduled publication', () => {
         canAcquire = false;
         await expect(executeHostedScheduledPost(due, execution)).rejects.toMatchObject({ code: 'reconnect_required' });
         const receipt = (await collection.get(scheduledPostId))?.value.outcome;
+        expect(receipt).not.toHaveProperty('publishedAt');
         expect(receipt).toMatchObject({ status: 'outcome_unknown', code: 'reconnect_required',
             profileUrl: 'https://www.facebook.com/alice', container: { id: 'video-1', finalizing: true } });
         canAcquire = true;
@@ -1321,9 +1330,10 @@ describe('Social scheduled publication', () => {
         const selected = { ...account, service: { ...account.service, localId: 'threads' } };
         const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
         const scheduledPostId = 'uncertain-threads-post';
-        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'Ready' }], scheduledAt: 2000,
+        const firstPost = { id: 'first', url: 'https://threads.net/@alice/post/first' };
+        await collection.put({ id: scheduledPostId, account: selected, parts: [{ text: 'First' }, { text: 'Ready' }], scheduledAt: 2000,
             automationId: 'automation-1', siteId: 'site-1', outcome: { status: 'outcome_unknown',
-                code: 'publish_in_progress', container: { id: 'container-1', createdAt: 1000, expiresAt: Date.now() + 60_000 } } },
+                code: 'publish_in_progress', posts: [firstPost], failedIndex: 1, publishedAt: 2000, container: { id: 'container-1', createdAt: 1000, expiresAt: Date.now() + 60_000 } } },
         { expectedRevision: 'absent' });
         const calls: HttpRequest[] = [];
         const signal = new AbortController().signal;
@@ -1334,8 +1344,12 @@ describe('Social scheduled publication', () => {
         } };
         const execution = { signal, invokedAtMs: 3000,
             store: { read: (id: string) => collection.get(id),
-                put: (value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) =>
-                    collection.put(value, { expectedRevision: revision }) },
+                async put(value: ReturnType<typeof scheduledPosts.schema.parse>, revision: number) {
+                    const written = await collection.put(value, { expectedRevision: revision });
+                    expect.soft((await collection.get(scheduledPostId))?.value.outcome)
+                        .toMatchObject({ posts: [firstPost], publishedAt: 2000 });
+                    return written;
+                } },
             prepareParts: async () => [{ text: 'Ready' }],
             acquireProvider: async () => openNativeProvider('threads', JSON.stringify({ token: 'access',
                 identity: { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://threads.net/@alice' } }),
@@ -1347,7 +1361,8 @@ describe('Social scheduled publication', () => {
         expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({
             container: { id: 'container-1', finalizing: true },
         });
-        await expect(executeHostedScheduledPost(due, execution)).resolves.toMatchObject({ status: 'outcome_unknown' });
+        await expect(executeHostedScheduledPost(due, { ...execution, invokedAtMs: 4000 }))
+            .resolves.toMatchObject({ status: 'outcome_unknown' });
         expect(calls.filter(call => call.method === 'POST')).toHaveLength(1);
         expect((await collection.get(scheduledPostId))?.value.outcome).toMatchObject({
             container: { id: 'container-1', finalizing: true },
@@ -1963,6 +1978,22 @@ describe('Social scheduled publication', () => {
             }
             expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published', publishedAt: 2000 });
         }
+    });
+
+    it.each(['failed', 'outcome_unknown'] as const)('keeps the first publication time when a person reconciles a partial send as %s', async status => {
+        let calls = 0;
+        const fixture = harness(() => {
+            if (++calls === 2) throw new PluginError({ code: 'outcome_unknown' });
+            return { data: { id: 'first' } };
+        });
+        const { scheduledPostId } = await schedulePost(fixture, [{ text: 'First' }, { text: 'Second' }]);
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledPublish].run({ scheduledPostId, account },
+            fixture.context(2000, true))).resolves.toMatchObject({ status: 'outcome_unknown', posts: [{ id: 'first' }] });
+        await social.actions[SOCIAL_ACTIONS.scheduledReconcile].run({ scheduledPostId, account, resolution: { status } },
+            fixture.context(4000));
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(4001)))
+            .resolves.toMatchObject({ items: [{ id: scheduledPostId, outcome: { status, publishedAt: 2000, posts: [{ id: 'first' }] } }] });
+        expect(calls).toBe(2);
     });
 
     it('acknowledges the exact inverse of a mounted copy edit and refuses a stale Undo', async () => {
@@ -3015,16 +3046,21 @@ describe('Social v2 Actions', () => {
         const execute = fixture.trigger.getMockImplementation()!;
         fixture.trigger.mockImplementation(async (id, raw, options) => {
             if (id === 'deployments.environments.get' as string) return { ok: true, environment: { telemetryPlacement: 'hosted' } };
-            if (id === 'deployments.environments.analytics.query' as string) return { ok: true, result: { rows: [], attribution: {
-                since: publishedAt, until: now + 1, observedEntries: 40, posts: measures,
-            } } };
+            if (id === 'deployments.environments.analytics.query' as string) {
+                const { input: { since } } = getActionSpec('deployments.environments.analytics.query').inputSchema.parse(raw) as { input: { since: number } };
+                const visitAt = publishedAt + day / 2;
+                return { ok: true, result: { rows: [], attribution: {
+                    since, until: now + 1, lastEntryAt: now, observedEntries: 40,
+                    posts: since <= visitAt ? measures : measures.filter(measure => measure.postKey !== 'post.thread'),
+                } } };
+            }
             if (typeof id !== 'string' && id.localId === 'sites/list') return { items: [site] };
             return execute(id, raw, options);
         });
         const host = await fixture.actionHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(publishedAt);
         try {
-            const parts = [{ text: 'Follow-up' }, { text: 'Read https://site.example' }];
+            const parts = [{ text: 'See https://site.example first' }, { text: 'Read https://site.example' }];
             const preview = await host.invokeAction(SOCIAL_ACTIONS.preview, { siteId: site.id, targets: [
                 { account, parts, publicToken: 'post.thread' },
                 { account: mastodon, parts: parts.slice(1), publicToken: 'post.mastodon' },
@@ -3040,13 +3076,14 @@ describe('Social v2 Actions', () => {
                 publicToken: 'post.plain', attributionSiteId: site.id, automationId: null,
                 outcome: { status: 'published', publishedAt, posts: [{ id: 'plain', url: 'https://social.example/plain' }] },
             }, { expectedRevision: 'absent' });
-            for (const scheduledPostId of [savedThread.id, 'plain']) {
-                await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: [scheduledPostId] }, fixture.context(now)))
-                    .resolves.toEqual({ items: [{ scheduledPostId, siteVisits: { status: 'unavailable' } }] });
-            }
+            await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: [savedThread.id] },
+                fixture.context(publishedAt + day)))
+                .resolves.toMatchObject({ items: [{ siteVisits: { status: 'available', count: 6 } }] });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: ['plain'] }, fixture.context(now)))
+                .resolves.toEqual({ items: [{ scheduledPostId: 'plain', siteVisits: { status: 'unavailable' } }] });
             await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
                 account, scheduledPostId: savedThread.id, startIndex: 1, parts: preview.targets[0]!.parts.slice(1),
-            }, fixture.context(publishedAt))).resolves.toMatchObject({ status: 'published', posts: [{ id: '1' }, { id: '3' }] });
+            }, fixture.context(publishedAt + day))).resolves.toMatchObject({ status: 'published', posts: [{ id: '1' }, { id: '3' }] });
 
             await expect(host.invokeAction(SOCIAL_ACTIONS.siteVisits, { scheduledPostIds: [savedThread.id] }, fixture.context(now)))
                 .resolves.toMatchObject({ items: [{ siteVisits: { status: 'available', count: 6 } }] });

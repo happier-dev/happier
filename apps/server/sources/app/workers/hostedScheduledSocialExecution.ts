@@ -177,7 +177,7 @@ const brokerGroupReceipt = z.object({
     }), z.object({
         entryDigest: z.string(),
         outcome: z.union([
-            z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']), publishedAt: z.number(),
+            z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']), publishedAt: z.optional(z.number()),
                 posts: z.array(z.object({ id: z.string(), url: z.string(), cid: z.optional(z.string()) })) }),
             z.looseObject({ status: z.literal('failed'), code: z.string() }),
         ]),

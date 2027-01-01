@@ -22,7 +22,7 @@ import { AutomationCloudDeploymentVersionEffectTargetSchema, AutomationCloudGscT
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
     hasActiveScheduledSocialRunInTx, repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
-import { recordedPublicationTime, retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
+import { publicationTimeFields, recordedPublicationTime, retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -166,7 +166,7 @@ function retiresManualSocialSchedule(input: Readonly<{
 const socialPublicationReceiptSchema = z.object({
     outcome: z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']),
         posts: z.array(z.object({ id: z.string().min(1), url: z.string().min(1), cid: z.string().optional() })) }),
-    historyError: z.object({ code: z.string().min(1) }), publishedAt: z.number().int().nonnegative(),
+    historyError: z.object({ code: z.string().min(1) }), publishedAt: z.number().int().nonnegative().optional(),
 });
 const socialReceiptKeyPath = (accountId: string, runId: string, postId?: string) =>
     ['storage', 'growth', accountId, 'social-publication-receipt', runId, ...(postId ? [postId] : [])];
@@ -174,8 +174,9 @@ const socialReceiptEventType = (postId?: string) => postId ? `social_publication
 
 function openCloudSocialPublicationReceipt(accountId: string, runId: string, payload: unknown, postId?: string) {
     const { sealed } = z.object({ sealed: z.string() }).parse(payload);
-    return socialPublicationReceiptSchema.parse(JSON.parse(decryptString(
+    const { outcome, historyError, publishedAt } = socialPublicationReceiptSchema.parse(JSON.parse(decryptString(
         socialReceiptKeyPath(accountId, runId, postId), decodeBase64(sealed))));
+    return { outcome: { ...outcome, ...publicationTimeFields(outcome, undefined, publishedAt) }, historyError };
 }
 
 async function readCloudSocialPublicationReceiptInTx(tx: Tx, accountId: string, runId: string, postId?: string) {
@@ -194,8 +195,10 @@ export async function retainCloudSocialPublicationReceipt({ requesterAccountId: 
         historyError: z.object({ code: z.string() }),
         publishedAt: z.number().optional(),
     }).parse(publication);
-    const { historyError, publishedAt = Date.now(), ...outcome } = parsed;
-    const receipt = socialPublicationReceiptSchema.parse({ outcome, historyError, publishedAt });
+    const { historyError, publishedAt, ...outcome } = parsed;
+    const receipt = socialPublicationReceiptSchema.parse({
+        outcome, historyError, ...publicationTimeFields(outcome, undefined, publishedAt),
+    });
     return inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId] });
         const now = new Date();
@@ -231,7 +234,7 @@ async function repairCloudSocialGroupReceiptsInTx(tx: Tx, runId: string, run: Re
         const receipt = openCloudSocialPublicationReceipt(run.accountId, runId, event.payload, id);
         if (!await repairScheduledSocialPostReceiptInTx(tx, run.accountId, {
             id, automationId: run.automationId, siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-            triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
+            triggerRevision: run.causeTriggerRevision, outcome: receipt.outcome,
         })) return false;
     }
     return true;
@@ -513,9 +516,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     if (!run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                         tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                             siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                            triggerRevision: run.causeTriggerRevision, outcome: {
-                                ...retainedReceipt.outcome, publishedAt: retainedReceipt.publishedAt,
-                            } })) return { kind: 'skip' as const };
+                            triggerRevision: run.causeTriggerRevision, outcome: retainedReceipt.outcome })) return { kind: 'skip' as const };
                     await settleCloudRunInTx({ tx, runId: run.id, accountId: run.accountId, previousState,
                         state: retainedReceipt.outcome.status === 'published' ? 'succeeded' : 'outcome_uncertain',
                         errorCode: retainedReceipt.outcome.status === 'partial' ? 'social_partial'
@@ -971,9 +972,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             if (!run.automationId || !run.cloudScheduledPostId || !run.cloudSiteId || !await repairScheduledSocialPostReceiptInTx(
                 tx, run.accountId, { id: run.cloudScheduledPostId, automationId: run.automationId,
                     siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-                    triggerRevision: run.causeTriggerRevision, outcome: {
-                        ...socialReceipt.outcome, publishedAt: socialReceipt.publishedAt,
-                    } })) return false;
+                    triggerRevision: run.causeTriggerRevision, outcome: socialReceipt.outcome })) return false;
         }
         const retainProjection = params.projection && run.cloudDataViewId && run.cloudDataViewRevision !== null
             && run.startedAt && await retainHostedDataViewResultInTx(tx, {
@@ -1287,12 +1286,12 @@ async function readSocialPublicationUsageAtStopInTx(tx: Tx, runId: string, run: 
         }
 
         const receipt = await readCloudSocialPublicationReceiptInTx(tx, run.accountId, runId, grouped ? id : undefined);
-        if (!receipt || 'brokerOperationId' in receipt.outcome
-            || receipt.outcome.posts.length === 0 || receipt.publishedAt < startedAt) continue;
+        // The retained receipt belongs to this run even if its first post predates the run.
+        if (!receipt || 'brokerOperationId' in receipt.outcome || receipt.outcome.posts.length === 0) continue;
         confirmed = true;
         await repairScheduledSocialPostReceiptInTx(tx, run.accountId, {
             id, automationId: run.automationId, siteId: run.cloudSiteId, teamId: run.cloudTeamId,
-            triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
+            triggerRevision: run.causeTriggerRevision, outcome: receipt.outcome,
         });
     }
     if (confirmed) return 'used' as const;

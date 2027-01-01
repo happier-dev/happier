@@ -539,10 +539,12 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                     permission: crash.ref, actionId, scheduledFor }, input: crashInput },
                             });
                             expect(replayed.statusCode, replayed.body).toBe(200);
-                            expect(replayed.json()).toMatchObject({ ok: true, result: { targets: [
-                                { entryDigest: secondEntry, outcome: { status: 'published' } },
-                                { entryDigest: firstEntry, outcome: { status: 'outcome_unknown' } },
+                            const replayedResult = replayed.json();
+                            expect(replayedResult).toMatchObject({ ok: true, result: { targets: [
+                                { entryDigest: secondEntry, outcome: { status: 'published', publishedAt: expect.any(Number) } },
+                                { entryDigest: firstEntry, outcome: { status: 'outcome_unknown', posts: [] } },
                             ] } });
+                            expect.soft(replayedResult.result.targets[1].outcome).not.toHaveProperty('publishedAt');
                         } finally {
                             await reopened.close();
                         }

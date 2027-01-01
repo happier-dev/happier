@@ -1985,10 +1985,13 @@ describe('Growth worker SQLite execution', () => {
 
     it.each([
         'due', 'due_saved_history_recovery', 'due_staged', 'due_history_write_failure', 'due_history_recovery',
-        'manual', 'manual_partial', 'manual_partial_stop', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
+        'manual', 'manual_partial', 'manual_partial_stop', 'manual_partial_history_write_failure', 'manual_partial_history_recovery',
+        'manual_partial_stop_after_receipt', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
     ] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const scheduled = mode.startsWith('due');
-        const partial = mode === 'manual_partial' || mode === 'manual_partial_stop';
+        const partial = mode.startsWith('manual_partial');
+        const stopWithReceipt = mode === 'manual_partial_stop_after_receipt';
+        const recoverContinuation = mode === 'manual_partial_history_recovery' || stopWithReceipt;
         const manualEdited = mode === 'manual_edited_history_write_failure' || mode === 'manual_edited_history_recovery';
         const recoverReceipt = mode === 'due_history_recovery' || mode === 'manual_edited_history_recovery';
         const owner = await account('pro');
@@ -2105,7 +2108,13 @@ describe('Growth worker SQLite execution', () => {
         }, { timeout: 3_000 });
         if (partial) {
             await worker.stop();
-            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'partial' });
+            const firstPublication = (await store.readScheduledSocialPost(scheduledPostId))?.value.outcome;
+            expect(firstPublication).toMatchObject({ status: 'partial', publishedAt: expect.any(Number) });
+            const publishedAt = (firstPublication as { publishedAt: number }).publishedAt;
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(publishedAt + 5_000);
+            failSocialHistoryWrite = recoverContinuation || mode === 'manual_partial_history_write_failure';
+            failSocialRepair = recoverContinuation;
             expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
             worker = execution.startGrowthWorker({ env });
@@ -2114,6 +2123,8 @@ describe('Growth worker SQLite execution', () => {
             expect(continued).toMatchObject({ state: 'queued' });
             if (mode === 'manual_partial_stop') {
                 const signal = await continuation.promise;
+                expect.soft((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                    .toMatchObject({ code: 'publish_in_progress', publishedAt, posts: [{ id: 'tweet-1' }] });
                 await withAuthenticatedTestApp(automationRoutes, async app => {
                     const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${continued!.id}/cancel`,
                         headers: { 'x-test-user-id': owner.id } });
@@ -2125,8 +2136,27 @@ describe('Growth worker SQLite execution', () => {
                 expect(fetch).toHaveBeenCalledTimes(3);
                 return;
             }
+            if (recoverContinuation) {
+                await vi.waitFor(async () => expect(await db.automationRunEvent.findFirst({ where: {
+                    runId: continued!.id, type: 'social_publication_receipt',
+                } })).not.toBeNull(), { timeout: 3_000 });
+                await worker.stop();
+                if (stopWithReceipt) {
+                    failSocialHistoryWrite = false;
+                    expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
+                        .toMatchObject({ code: 'publish_in_progress', publishedAt, posts: [{ id: 'tweet-1' }] });
+                    await withAuthenticatedTestApp(automationRoutes, async app => {
+                        const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${continued!.id}/cancel`,
+                            headers: { 'x-test-user-id': owner.id } });
+                        expect(stop.statusCode, stop.body).toBe(200);
+                    });
+                } else {
+                    await db.automationRun.update({ where: { id: continued!.id }, data: { leaseExpiresAt: new Date(0) } });
+                    expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+                }
+            }
             await vi.waitFor(async () => expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
-                .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
+                .toMatchObject({ status: 'published', publishedAt, posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
             { timeout: 3_000 });
             expect(fetch).toHaveBeenCalledTimes(3);
             return;

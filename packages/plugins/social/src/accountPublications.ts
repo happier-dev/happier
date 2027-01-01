@@ -329,8 +329,10 @@ function readImmediatePublicationOutcome(raw: unknown) {
     const { publishedAt, ...recorded } = asObject(raw);
     if (recorded.status === 'failed' && typeof recorded.code === 'string') throw refusal(recorded.code);
     const outcome = brokerTextPublicationOutcome.safeParse(recorded);
-    const time = timestamp.safeParse(publishedAt);
-    if (!outcome.success || !time.success) throw refusal('outcome_unknown');
+    const time = timestamp.optional().safeParse(publishedAt);
+    if (!outcome.success || !time.success || (time.data === undefined && outcome.data.posts.length > 0)) {
+        throw refusal('outcome_unknown');
+    }
     return { outcome: { ...outcome.data, posts: [...outcome.data.posts] }, publishedAt: time.data };
 }
 
@@ -348,12 +350,11 @@ async function continueImmediatePublication(
     );
     if (!receipt) throw refusal('outcome_unknown');
     const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.outcome);
-    const firstPublishedAt = timestamp.safeParse(asObject(row.outcome).publishedAt);
-    return recordPublication(outcome, firstPublishedAt.success ? firstPublishedAt.data : publishedAt,
+    return recordPublication(outcome, publishedAt,
         value => collection(context).put({
             ...row,
             outcome: { ...value, brokerOperationId: operationId },
-        }, { expectedRevision: saved.revision, signal: context.signal }));
+        }, { expectedRevision: saved.revision, signal: context.signal }), row.outcome);
 }
 
 async function publishText(request: Immediate, account: QualifiedConnectedAccountRef, context: Context) {

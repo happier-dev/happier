@@ -8,7 +8,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, postRefs, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
+    closed, collection, historyError, isReconciledFailure, isSocialQueuePost, jsonValue, postRefs, publicationTimeFields, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime,
     recordPublication, retainedScheduledPublication, savedPost, scheduledPosts, scheduledProject, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, text, timestamp, validatedCalendarDayFilter, withScheduledDraft, withScheduledOutcome, type ScheduledCalendarRange,
 } from './postRecords.js';
@@ -207,7 +207,6 @@ async function sendSaved(
     const { signal, invokedAtMs, store } = execution;
     const initialOutcome = selectedScheduledOutcome(row, draftRevision);
     const resume = retainedScheduledPublication(initialOutcome);
-    const publicationAt = recordedPublicationTime(initialOutcome) ?? invokedAtMs;
     let stored = row;
     let revision = saved.revision;
     const writeOutcome = async (outcome: JsonValue) => {
@@ -217,11 +216,13 @@ async function sendSaved(
         revision = result.revision;
         return result;
     };
+    const writeProgress = (outcome: Readonly<Record<string, JsonValue>>) =>
+        writeOutcome({ ...outcome, ...publicationTimeFields(outcome, initialOutcome, invokedAtMs) });
     const progress: Record<string, JsonValue> = {
         ...(previous.length ? { posts: previous, failedIndex: previous.length } : {}),
         ...(resume ? { container: resume } : {}),
     };
-    await writeOutcome({ ...scheduledPublicationClaim, ...progress }).catch(error => {
+    await writeProgress({ ...scheduledPublicationClaim, ...progress }).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_collection_conflict') throw refusal('already_settled');
         throw error;
     });
@@ -230,10 +231,9 @@ async function sendSaved(
         if (resume) {
             const adapter = await execution.acquireProvider(row.account, signal, publication).catch(async error => {
                 if (!isPluginError(error) || error.code !== 'reconnect_required' || signal.aborted) throw error;
-                const prior = initialOutcome !== null && typeof initialOutcome === 'object' && !Array.isArray(initialOutcome)
-                    ? initialOutcome : {};
+                const { publishedAt: _publishedAt, ...prior } = asObject(initialOutcome) as Record<string, JsonValue>;
                 try {
-                    await writeOutcome({ ...prior, status: 'outcome_unknown', code: error.code, ...progress });
+                    await writeProgress({ ...prior, status: 'outcome_unknown', code: error.code, ...progress });
                 } catch (writeError) {
                     throw withSecondaryFailure(error, 'social_history_write_failed', historyError(writeError));
                 }
@@ -241,7 +241,7 @@ async function sendSaved(
             });
             let retained = resume;
             const lookup = await resumeRetainedPublication(adapter, resume, signal, async container => {
-                await writeOutcome({
+                await writeProgress({
                     ...scheduledPublicationClaim, ...progress, container,
                 });
                 retained = container;
@@ -257,7 +257,7 @@ async function sendSaved(
                 recovered = posts.length === publication.parts.length ? { status: 'published', posts }
                     : { status: 'partial', posts, failedIndex: posts.length, cause: { code: 'verified_unsent' } };
             }
-            return await recordPublication(recovered, publicationAt, writeOutcome);
+            return await recordPublication(recovered, invokedAtMs, writeOutcome, initialOutcome);
         }
         const remaining = publication.parts.slice(previous.length);
         requireMediaDigest(remaining, publication.contentHash ?? expectedHash);
@@ -271,18 +271,18 @@ async function sendSaved(
         const outcome = await publishThread(() => execution.acquireProvider(row.account, signal, publication), draft, previous, {
             key: draftRevision === undefined || !row.approvedDrafts ? row.id : `${row.id}:${draftRevision}`, signal,
             async checkpoint(container, posts) {
-                await writeOutcome({
+                await writeProgress({
                     ...scheduledPublicationClaim, ...(posts.length ? { posts, failedIndex: posts.length } : {}), container,
                 });
             },
         });
-        return await recordPublication(outcome, publicationAt, writeOutcome);
+        return await recordPublication(outcome, invokedAtMs, writeOutcome, initialOutcome);
     } catch (error) {
         if (!isPluginError(error) || signal.aborted || (resume && error.code !== 'verified_unsent')) throw error;
         const { path } = asObject(error.details);
         const outcome = { status: 'failed', code: error.code, ...progress, ...(typeof path === 'string' ? { mediaPath: path } : {}) };
         try {
-            await writeOutcome(outcome);
+            await writeProgress(outcome);
         } catch (writeError) {
             throw withSecondaryFailure(error, 'social_history_write_failed', historyError(writeError));
         }
@@ -432,12 +432,12 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
     }
     const account = await selectedRowAccount(row, context, request);
     const previous = recordedPosts(current);
-    let outcome: JsonValue;
+    let outcome: Record<string, JsonValue>;
     if (resolution.status === 'published') {
         if (resolution.posts.length !== row.parts.length || previous.some((post, index) => post.id !== resolution.posts[index]?.id)) {
             throw refusal('scheduled_parts_mismatch');
         }
-        outcome = { ...resolution, publishedAt: recordedPublicationTime(row.outcome) ?? context.invokedAtMs };
+        outcome = resolution;
     } else if (resolution.status === 'failed') {
         // A provider can confirm late. Keep the known prefix and close the retry path for this row.
         outcome = { status: 'failed', code: 'verified_unsent', posts: previous, failedIndex: previous.length };
@@ -445,8 +445,9 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
         const profileUrl = typeof current.profileUrl === 'string' ? current.profileUrl : (await provider(context, account)).info.profileUrl;
         outcome = { status: 'outcome_unknown' as const, posts: previous, failedIndex: previous.length, profileUrl };
     }
-    await postStore(context, row).put(withScheduledOutcome(row, outcome, draftRevision), saved.revision);
-    return outcome;
+    const receipt = { ...outcome, ...publicationTimeFields(outcome, row.outcome, context.invokedAtMs) };
+    await postStore(context, row).put(withScheduledOutcome(row, receipt, draftRevision), saved.revision);
+    return receipt;
 }
 
 function needsAttention(value: SavedPostValue['outcome']) {

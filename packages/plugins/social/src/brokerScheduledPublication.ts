@@ -5,7 +5,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { BrokerScheduledPublicationInput } from './brokerSchedule.js';
-import { closed, recordedPublicationTime, text, timestamp } from './postRecords.js';
+import { closed, publicationTimeFields, text, timestamp } from './postRecords.js';
 import { isHostedSocialProvider } from './providerRegistry.js';
 import { openNativeProvider, publishThread, validateParts, type PublishOutcome } from './providers.js';
 import { refusal, type Media, type Post, type Transport } from './providers/contract.js';
@@ -20,7 +20,7 @@ export function readHostedSocialMediaDeliveryProvider(provider: string) {
         default: return undefined;
     }
 }
-type Receipt = (PublishOutcome & { publishedAt: number })
+type Receipt = (PublishOutcome & { publishedAt?: number })
     | { status: 'failed'; code: string };
 type PriorEffect = 'published' | 'partial' | 'outcome_unknown';
 type TargetReceipt = { entryDigest: string; reviewedPartsDigest: string } & (
@@ -107,34 +107,36 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             throw refusal('cloud_effect_outcome_unknown');
         }
         const early = earlyEffects.get(target.entryDigest);
-        return { ...target, parts, adapter, reviewedPartsDigest, posts, publishedAt: recordedPublicationTime(prior?.outcome),
+        return { ...target, parts, adapter, reviewedPartsDigest, posts, priorOutcome: prior?.outcome,
             retained: early?.reviewedPartsDigest === reviewedPartsDigest ? early.status : undefined };
     });
     if (mediaIndex !== (media?.length ?? 0)) throw refusal('media_changed');
     const receipts: TargetReceipt[] = [];
-    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts, publishedAt: retainedPublishedAt, retained } of targets) {
+    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts, priorOutcome, retained } of targets) {
         signal.throwIfAborted();
         if (retained) {
             receipts.push({ entryDigest, reviewedPartsDigest, retained });
             continue;
         }
-        const publishedAt = retainedPublishedAt ?? Date.now();
+        const observedAt = Date.now();
         const saveProgress = async (posts: readonly Post[], container?: Extract<PublishOutcome, { status: 'outcome_unknown' }>['container']) => {
             const outcome: Receipt = posts.length === parts.length
-                ? { status: 'published', posts: [...posts], publishedAt }
+                ? { status: 'published', posts: [...posts] }
                 : { status: 'outcome_unknown', posts: [...posts], failedIndex: posts.length, profileUrl: adapter.info.profileUrl,
-                    publishedAt, ...(container ? { container } : {}) };
-            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome }] }, entryDigest);
+                    ...(container ? { container } : {}) };
+            const receipt = { ...outcome, ...publicationTimeFields(outcome, priorOutcome, observedAt) };
+            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome: receipt }] }, entryDigest);
         };
         await saveProgress(retainedPosts);
         let outcome: Receipt;
         try {
-            outcome = { ...await publishThread(async () => adapter, parts.slice(retainedPosts.length), retainedPosts, {
+            const publication = await publishThread(async () => adapter, parts.slice(retainedPosts.length), retainedPosts, {
                 key: `${operationId}:${entryDigest}`,
                 signal,
                 checkpoint: (container, posts) => saveProgress(posts, container),
                 onPost: posts => saveProgress(posts),
-            }), publishedAt };
+            });
+            outcome = { ...publication, ...publicationTimeFields(publication, priorOutcome, observedAt) };
         } catch (error) {
             signal.throwIfAborted();
             if (!isPluginError(error)) throw error;
