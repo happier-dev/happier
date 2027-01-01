@@ -1,6 +1,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { renderWithSessionTranscriptSource as renderScreen, standardCleanup } from '@/dev/testkit';
 import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 
@@ -98,7 +99,10 @@ describe('MessageView (discarded label)', () => {
   it('says under the message which choices its accepted start could not read', async () => {
     const { MessageView } = await import('./MessageView');
     const read = async (workStartPreferencesV1: unknown) => {
-      const message: any = { kind: 'user-text', localId: 'local-1', id: 'm1', text: 'Build the shop', meta: { workStartPreferencesV1 } };
+      // Reopened as the transcript stores it, so the reader only sees what the stored message keeps.
+      const stored = normalizeRawMessage('m1', 'local-1', 1, { role: 'user', content: { type: 'text', text: 'Build the shop' },
+        meta: { sentFrom: 'web', source: 'ui', workStartPreferencesV1 } });
+      const message: any = { kind: 'user-text', localId: 'local-1', id: 'm1', text: 'Build the shop', meta: stored?.meta };
       const screen = await renderScreen(<MessageView message={message} metadata={{} as any} sessionId="s1" />);
       return screen.findAll((node: any) => node.type === 'Text' && String(node.props?.children).includes('leveledSettings.unread.usedInstead'))
         .map((node: any) => String(node.props.children));
