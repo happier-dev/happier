@@ -80,10 +80,6 @@ vi.mock('@/components/ui/popover/Popover', async importOriginal => {
   return createInlinePopoverModuleMock(importOriginal);
 });
 
-vi.mock('@/utils/system/fireAndForget', () => ({
-  fireAndForget: (p: Promise<any>) => void p,
-}));
-
 const { PlanOutputMessageCard, projectPlanOutputFindText } = await import('./PlanOutputMessageCard');
 
 afterEach(async () => { readRun.mockReset().mockReturnValue(newestPlan(0)); await standardCleanup(); vi.restoreAllMocks(); await homes.reset(); });
@@ -451,16 +447,14 @@ describe('PlanOutputMessageCard (selection)', () => {
 
   it.each([
     { name: 'this version is the newest', answer: () => newestPlan(10) },
-    { name: 'the Run no longer exists', session: { metadata: { path: '/repo', host: 'tester.local' } }, answer: () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }) },
-    { name: 'the Run holds no plan', answer: () => ({ run: newestPlan(10).run }) },
-  ])('sends the plan when $name', async ({ answer, session }) => {
+  ])('sends the plan when $name', async ({ answer }) => {
     await loadSyncSingletonForTests();
     const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
     const { storage } = await import('@/sync/domains/state/storage');
     const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-current.test',
       accountId: 'owner', currentAccount: true });
     const sessionId = 'current-plan';
-    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId, ...session } });
+    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
     readRun.mockReturnValue(answer());
     const submit = await captureLeadMessage();
     const screen = await renderScreen(<PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
@@ -470,6 +464,37 @@ describe('PlanOutputMessageCard (selection)', () => {
     await waitForHomeGovernance(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(readRun).toHaveBeenCalled();
     expect(screen.getTextContent()).not.toContain('session.planOutput.overtaken');
+  });
+
+  it.each([
+    { operation: 'start', source: 'Run no longer exists', answer: { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } },
+    { operation: 'start', source: 'Run holds no plan', answer: { run: newestPlan(10).run } },
+    { operation: 'save', source: 'Run no longer exists', answer: { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' } },
+    { operation: 'save', source: 'Run holds no plan', answer: { run: newestPlan(10).run } },
+  ])('keeps the plan readable and does nothing on $operation when the $source', async ({ operation, answer }) => {
+    await loadSyncSingletonForTests();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-gone.test',
+      accountId: 'owner', currentAccount: true });
+    const sessionId = 'plan-gone';
+    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId, metadata: null, accessLevel: 'edit', canApprovePermissions: false } });
+    readRun.mockReturnValue(answer);
+    const submit = await captureLeadMessage();
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
+      runRef: { runId: 'run_1', callId: 'call_1', backendId: 'codex' }, generatedAtMs: 10, summary: 'Plan to keep',
+      sections: [], tasks: [{ id: 'check', title: 'Check the plan' }],
+    }} />);
+    await screen.pressByTestIdAsync(`plan-card-${operation}`);
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain('session.planOutput.changed');
+      expect(screen.getTextContent()).toContain('Plan to keep');
+      expect(screen.findByTestId('plan-card-start')).toBeNull();
+      expect(screen.findByTestId('plan-card-save')).toBeNull();
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(homes.requests.filter(request => request.method !== 'GET' &&
+      (request.path.startsWith('/v1/tasks') || request.path === '/v1/kv'))).toEqual([]);
   });
 
   it.each([false, true])('projects a newer same-Run card and recognizes the prior input turn (%s)', async (started) => {
@@ -663,6 +688,57 @@ describe('PlanOutputMessageCard (selection)', () => {
       .toEqual([{ id: 'verify', title: 'Verify', agent: 'lead', future: 'keep', blockedBy: [] }]);
   });
 
+  it('folds the parts of a step under it, in the list and in the Flow', async () => {
+    const parts = ['Mug', 'Vase', 'Teapot', 'Planter', 'Bowl', 'Plate', 'Jug', 'Holder', 'Egg cup', 'Dish'];
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId="parts-plan" canSendMessages={false} payload={{
+      ...newestPlan(10).structuredMeta.payload,
+      tasks: [{ id: 'offer', title: 'Write the offer' }, { id: 'pictures', title: 'Make the pictures', parts, blockedBy: ['offer'] }],
+    }} />);
+    expect(screen.findByTestId('plan-step-parts:task:offer:title')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Mug');
+    await screen.pressByTestIdAsync('plan-step-parts:task:pictures:title');
+    for (const part of parts) expect(screen.getTextContent()).toContain(part);
+    await screen.pressByTestIdAsync('plan-step-parts:task:pictures:title');
+    expect(screen.getTextContent()).not.toContain('Mug');
+
+    await screen.pressByTestIdAsync('plan-card-view-flow');
+    const flow = () => screen.getTextContent(screen.findHostByTestId('plan-card-steps:flow')!);
+    expect(flow()).toContain('10');
+    expect(flow()).not.toContain('Mug');
+    await screen.pressByTestIdAsync('plan-card-steps:flow-node-task:pictures:title');
+    expect(flow()).toContain('Holder');
+    expect(flow()).not.toContain('Egg cup');
+    await screen.pressByTestIdAsync('plan-step-parts-more:task:pictures:title');
+    expect(flow()).toContain('Egg cup');
+    await screen.pressByTestIdAsync('plan-card-steps:flow-node-task:pictures:title');
+    expect(flow()).not.toContain('Mug');
+  });
+
+  it.each([
+    { outside: true, save: true, title: 'session.planOutput.saveAndStart' },
+    { outside: true, save: false, title: 'Start work' },
+    { outside: false, save: true, title: 'Start work' },
+  ])('names Start after what it does (from an outside issue: $outside, Tasks to save: $save)', async ({ outside, save, title }) => {
+    const { PlanCard } = await import('../PlanCard');
+    const screen = await renderScreen(<PlanCard model={{
+      lead: null, options: [], state: { kind: 'waiting' }, primary: 'start',
+      content: { text: 'A plan', steps: [], groups: [], watchOut: [], checks: [] },
+      ...(outside ? { outsideEntry: { sourceKey: 'linear', entryKey: 'SHOP-42' } as never } : {}),
+      onStart: () => {}, ...(save ? { onSave: () => {} } : {}),
+    }} />);
+    expect(screen.getTextContent(screen.findByTestId('plan-card-start')!)).toBe(title);
+  });
+
+  it.each(['closed', 'overtaken'] as const)('offers no Save on a plan that is %s', async kind => {
+    const { PlanCard } = await import('../PlanCard');
+    const screen = await renderScreen(<PlanCard model={{
+      lead: null, options: [], state: { kind }, primary: 'save',
+      content: { text: 'A plan', steps: [], groups: [], watchOut: [], checks: [] }, onSave: () => {}, onStart: () => {},
+    }} />);
+    expect(screen.findByTestId('plan-card-save')).toBeNull();
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+  });
+
   it('repair G leaves independent steps in the list without a Flow switch', async () => {
     const screen = await renderScreen(<PlanOutputMessageCard sessionId="independent-plan" canSendMessages={false}
       payload={{ ...newestPlan(10).structuredMeta.payload, tasks: [{ id: 'work', title: 'Do work' }] }} />);
@@ -775,7 +851,10 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.findByTestId('plan-card-start')).toBeNull();
   });
 
-  it.each(['transcript', 'run'] as const)('adopts a plan from the %s on its original Home', async (surface) => {
+  it.each([
+    'transcript', 'run', 'archived', 'archived partial', 'archived replaced',
+    'archived declined', 'archived changed', 'archived unreadable', 'archived queued', 'archived while open',
+  ] as const)('handles a plan from the %s on its original Home', async (surface) => {
     await import('fake-indexeddb/auto');
     await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
     const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
@@ -846,14 +925,89 @@ describe('PlanOutputMessageCard (selection)', () => {
       recommendedBackendId: 'codex',
       tasks: [{ id: 'check', title: 'Check the plan' }],
     } satisfies PlanOutputV1 };
-    readRun.mockReturnValue(newestPlan(123, 'run1'));
+    const archived = surface.startsWith('archived');
+    if (surface === 'archived partial') meta.payload.tasks = [];
+    const runGone = { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+    readRun.mockReturnValue(archived && surface !== 'archived while open' ? runGone : newestPlan(123, 'run1'));
     const interaction = deriveTranscriptInteractionFromSession(session);
-    const card = surface === 'transcript'
+    const card = surface !== 'run'
       ? renderStructuredMessage({ sessionId, serverId, interaction, onJumpToAnchor: () => {},
         message: { id: 'plan-output', kind: 'agent-text', localId: null, createdAt: 123,
           text: '', meta: { happier: meta } } })
       : renderExecutionRunStructuredMeta({ sessionId, serverId, interaction, meta, presentation: 'page' });
+    if (surface === 'archived replaced') {
+      // The local transcript contains the later result, even though its Run has been deleted.
+      storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: session } });
+      storage.getState().applyMessages(sessionId, [{
+        id: 'newer', localId: null, createdAt: 124, isSidechain: false, role: 'agent',
+        content: [{ type: 'text', text: 'Replacement plan', uuid: 'newer', parentUUID: null }],
+        meta: { happier: { ...meta, payload: { ...meta.payload, generatedAtMs: 124, summary: 'Replacement plan' } } },
+      }]);
+    }
     const screen = await renderScreen(card!);
+    if (surface === 'archived replaced') {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.overtaken'));
+      expect(screen.findByTestId('plan-card-save')).toBeNull();
+      return;
+    }
+    if (surface === 'archived while open') {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).not.toBeNull());
+      readRun.mockReturnValue(runGone);
+      await screen.pressByTestIdAsync('plan-card-save');
+      expect(homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv')).toHaveLength(0);
+    }
+    if (archived) {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.changed'));
+      expect(screen.getTextContent()).toContain('Adopt the captured plan');
+      expect(screen.findByTestId('plan-card-start')).toBeNull();
+      if (surface === 'archived' || surface === 'archived while open') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).not.toBeNull());
+        await screen.pressByTestIdAsync('plan-card-save');
+        await waitForHomeGovernance(() => expect(homes.requests.some(request => request.method === 'POST' && request.path === '/v1/kv')).toBe(true));
+      } else if (surface === 'archived partial') {
+        expect(screen.findByTestId('plan-card-save')).toBeNull();
+      } else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).not.toBeNull());
+        const { declinedPlanAnswer, changedPlanAnswer } = await import('../offeredPlanAnswer');
+        const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+        const localId = 'plan-start:run1:123';
+        const committedPath = buildSessionMessageByLocalIdPath(sessionId, localId);
+        const answer = surface === 'archived changed'
+          ? changedPlanAnswer('ExitPlanMode', { plan: 'The changed words' })
+          : declinedPlanAnswer();
+        const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: answer } } };
+        if (surface === 'archived unreadable') {
+          homes.answer(serverId, `GET ${committedPath}`, { status: 503, body: {} });
+        } else if (surface === 'archived queued') {
+          const pendingAnswer = { localId, content, status: 'queued', position: 1, createdAt: 124, updatedAt: 124,
+            discardedAt: null, discardedReason: null };
+          homes.answer(serverId, `GET ${pendingPath}?includeDiscarded=1`,
+            { body: { pending: [pendingAnswer], pendingVersion: 3, pendingCount: 1 } });
+        } else {
+          homes.answer(serverId, `GET ${committedPath}`, { body: { message: {
+            id: 'answered-plan-input', localId, seq: 1, createdAt: 124, updatedAt: 124, messageRole: 'user', content,
+          } } });
+        }
+
+        await screen.pressByTestIdAsync('plan-card-save');
+        const saved = () => homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
+        expect(saved()).toHaveLength(0);
+        if (surface === 'archived unreadable') {
+          await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.newestUnknown'));
+        } else if (surface === 'archived queued') {
+          expect(homes.requests).toContainEqual(expect.objectContaining({
+            serverId, method: 'GET', path: `${pendingPath}?includeDiscarded=1`,
+          }));
+        } else {
+          await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).toBeNull());
+          expect(screen.getTextContent()).toContain(surface === 'archived declined'
+            ? 'session.planOutput.closed' : 'session.planOutput.changed');
+        }
+        expect(saved()).toHaveLength(0);
+      }
+      expect(homes.requests.filter(request => request.method === 'POST' && request.path === pendingPath)).toEqual([]);
+      return;
+    }
     const editedSummary = 'Start the edited plan';
     const editedTask = 'Check the edited plan';
     const second = surface === 'run' ? await renderScreen(card!) : null;

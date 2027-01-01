@@ -11,6 +11,11 @@ describe('PlanOutputTasksV1Schema', () => {
     expect(PlanOutputTasksV1Schema.parse(tasks)).toEqual(tasks);
   });
 
+  it('retains the ordered parts of a Task', () => {
+    const tasks = [{ ...task('build'), parts: ['Add the endpoint', 'Check the response'] }];
+    expect(PlanOutputTasksV1Schema.parse(tasks)).toEqual(tasks);
+  });
+
   it.each([
     ['that wait for each other', [task('free'), task('a', ['c']), task('b', ['a']), task('c', ['b'])], [[1, 'blockedBy'], [2, 'blockedBy'], [3, 'blockedBy']]],
     ['that wait for themselves', [task('a', ['a'])], [[0, 'blockedBy']]],

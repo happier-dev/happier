@@ -19,6 +19,9 @@ import { resolveHappierWorkStatusWordColor } from './workStatus.js';
 import type { HappierWorkHost, HappierWorkTheme } from './workTheme.js';
 
 const NO_GROUPS: ReadonlySet<string> = new Set();
+
+/** A closed card that opens in place stands on the edges of two more: there is something in it. */
+const closedStackEdges = (ground: string, edge: string) => `0 4px 0 -1px ${ground}, 0 4px 0 0 ${edge}, 0 8px 0 -3px ${ground}, 0 8px 0 -2px ${edge}`;
 const NO_EDGES = [] as const;
 const EMPTY_NODE_PROJECTION = <TNode extends HappierWorkMapNode>(node: TNode) => node;
 const CARD_WIDTH = 176;
@@ -100,6 +103,7 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
     </Text>
   );
   const foot = expanded === false && node.foot === true ? slot(view.renderDetail?.(node)) : null;
+  const inside = fitted && geometry.insideHeight ? view.renderInside?.(node) : null;
   const note = group || narrow ? slot(view.renderSubtitle?.(node)) : null;
   return (
     <View style={{ position: 'absolute', left: geometry.x, top: geometry.y, width: geometry.width, height: geometry.height, ...(grammar?.emphasis === 'back' ? { opacity: STEPPED_BACK } : {}) }}>
@@ -142,10 +146,13 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
           ...(geometry.labelLines === undefined ? {} : { labelLines: geometry.labelLines }),
           ...(fitted && grammar?.inset !== true ? { raised: true } : {}),
           ...(foot == null ? {} : { footHeight: GROUP_FOOT_HEIGHT }),
-          expanded,
+          ...(inside == null ? {} : { footHeight: geometry.insideHeight }),
+          ...(fitted && node.insideHeight !== undefined ? { end: view.renderEnd?.(node) } : {}),
+          expanded: fitted && node.insideHeight !== undefined ? node.insideHeight > 0 : expanded,
           tabIndex: props.tabStop ? 0 : -1,
           ring: props.targetColor !== undefined ? `0 0 0 2px ${props.targetColor}` : grammar?.emphasis === 'strong' ? `0 0 0 2px ${theme.colors.text}`
-            : grammar?.emphasis === 'near' ? `0 0 0 1.5px ${theme.colors.secondaryText}` : undefined,
+            : grammar?.emphasis === 'near' ? `0 0 0 1.5px ${theme.colors.secondaryText}`
+            : fitted && node.insideHeight === 0 ? closedStackEdges(theme.colors.surface, theme.palette.controlBorder) : undefined,
           onFocusChange: (focused) => interaction.focus(node.nodeId, focused),
           onHoverChange: (hovered) => interaction.hover(node.nodeId, hovered),
           controlRef: (target) => interaction.register(node.nodeId, target),
@@ -154,6 +161,9 @@ function WorkMapGraphCard<TNode extends HappierWorkMapNode>(props: Readonly<{
       />
       {foot == null ? null : (
         <View pointerEvents="none" style={[GROUP_FOOT_STYLE, { borderTopColor: theme.colors.border }]}>{foot}</View>
+      )}
+      {inside == null ? null : (
+        <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: geometry.insideHeight }}>{inside}</View>
       )}
       {group ? null : props.renderConnectionHandle(node.nodeId)}
     </View>

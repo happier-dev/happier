@@ -19,6 +19,7 @@ import { readMessageHappierMetaEnvelope } from '@/components/sessions/transcript
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
+import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { usePlanStart } from '@/components/sessions/plans/usePlanStart';
 import { readNewestRunPlan } from '@/components/sessions/plans/useOfferedPlan';
@@ -36,6 +37,7 @@ import { StructuredFindText, useStructuredFindState, type StructuredFindTextBloc
 import { Typography } from '@/constants/Typography';
 import { readAdoptedRunPlan, sendPlanAdoption, sendPlanInput } from '../sendPlanAdoption';
 import { declinedPlanAnswer, isDeclinedPlanAnswer } from '../offeredPlanAnswer';
+import { isChangedPlan } from '../changedPlanText';
 import { reviseAuthoredPlan } from './reviseAuthoredPlan';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getSessionDraftSnapshot, prepareLocalSessionDraftScope, subscribeSessionDraft, writeRunPlanDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -104,7 +106,7 @@ export function projectPlanOutputContent(payload: AuthoredPlanV1, complete = fal
         watchOut: visible(payload.risks ?? [], 12),
         steps: (payload.tasks ?? []).map(task => ({
             id: planTaskStepId(task.id), title: task.title, detail: task.details, howTested: task.howTested ?? (complete ? '' : undefined),
-            blockedBy: (task.blockedBy ?? []).map(planTaskStepId),
+            blockedBy: (task.blockedBy ?? []).map(planTaskStepId), parts: task.parts,
         })),
         checks: (payload.checks ?? []).map((check, index) => ({ id: `check:${index}`, ...check })),
     };
@@ -146,11 +148,21 @@ export function projectPlanOutputFindText(payload: AuthoredPlanV1 & Pick<PlanOut
     ];
 }
 
+function readRunPlanAnswer(text: string | undefined) {
+    if (text === undefined) return { kind: 'unanswered' } as const;
+    if (isDeclinedPlanAnswer(text)) return { kind: 'declined' } as const;
+    if (isChangedPlan(text)) return { kind: 'changed' } as const;
+    const plan = readAdoptedRunPlan(text);
+    return plan ? { kind: 'started', plan } as const : { kind: 'unreadable' } as const;
+}
+
 type PlanOutputMessageCardProps = Readonly<{
     payload: PlanOutputV1;
     sessionId: string;
     serverId?: string | null;
     canSendMessages: boolean;
+    /** Original, validated words retained by the transcript's structured-message owner. */
+    retainedMessagePlan?: PlanOutputV1;
     presentation?: ExecutionRunResultPresentation;
     /** Page only: what closes the result's body (the Run's steps disclosure). */
     after?: React.ReactNode;
@@ -197,38 +209,67 @@ export function PlanOutputMessageCard(props: PlanOutputMessageCardProps) {
     const text = useSessionCommittedInputText(sessionId, serverId, isSharedTranscript ? undefined : offerKey);
     const [opened, setOpened] = React.useState<{ binding: typeof binding; key: string; sessionId: string; text: string }>();
     const planText = text ?? (opened && opened.key === offerKey && opened.sessionId === sessionId && opened.binding === binding ? opened.text : undefined);
-    const declined = isDeclinedPlanAnswer(planText);
-    const startedPlan = React.useMemo(() => readAdoptedRunPlan(planText), [planText]);
+    const answer = React.useMemo(() => readRunPlanAnswer(planText), [planText]);
+    const declined = answer.kind === 'declined';
+    const changed = answer.kind === 'changed';
+    const startedPlan = answer.kind === 'started' ? answer.plan : null;
+    const recordAnswer = React.useCallback((answerText: string) => {
+        if (offerKey) setOpened({ binding, key: offerKey, sessionId, text: answerText });
+    }, [binding, offerKey, sessionId]);
 
     const presented = useLayoutPresentationActive();
     const queuedText = useSessionQueuedInputText(sessionId, binding?.scope, offerKey);
     const queued = !observedTurnId && queuedText !== undefined;
     const queuedRefusal = isDeclinedPlanAnswer(queuedText);
-    useSessionPendingMessagesRead(sessionId, binding ?? null, Boolean(presented && offerKey && !declined && !startedPlan && !observedTurnId));
+    useSessionPendingMessagesRead(sessionId, binding ?? null, Boolean(presented && offerKey && !declined && !changed && !startedPlan && !observedTurnId));
     React.useEffect(() => {
         // A Run page or an older card can open with its Start outside the loaded transcript.
         if (!binding || !offerKey || !presented || text !== undefined) return;
         let active = true;
         const isCurrent = () => active && binding.isCurrent();
         fireAndForget(readCommittedSessionInputText({ scope: binding.scope, sessionId, localId: offerKey, isCurrent }).then(input => {
-            if (input !== undefined && isCurrent()) setOpened({ binding, key: offerKey, sessionId, text: input });
+            if (input !== undefined && isCurrent()) recordAnswer(input);
         }).catch(() => undefined), { tag: 'PlanOutputMessageCard.readStart' });
         return () => { active = false; };
-    }, [binding, observedTurnId, offerKey, presented, sessionId, text]);
+    }, [binding, observedTurnId, offerKey, presented, recordAnswer, sessionId, text]);
     React.useEffect(() => {
-        if (draft && (startedPlan || declined)) writeDraft(null);
-    }, [declined, draft, startedPlan, writeDraft]);
+        if (draft && (startedPlan || declined || changed)) writeDraft(null);
+    }, [changed, declined, draft, startedPlan, writeDraft]);
 
-    const payload = startedPlan ?? draft ?? original;
+    const retained = props.retainedMessagePlan;
+    const mayReadRetainedSource = Boolean(retained && props.canSendMessages && !isSharedTranscript
+        && !startedPlan && !declined && !changed && !queued && !observedTurnId);
+    const [openedSource, setOpenedSource] = React.useState<{
+        plan: PlanOutputV1; sessionId: string; binding: typeof binding; kind: 'checked' | 'run_gone' | 'plan_gone';
+    }>();
+    const sourceChecked = openedSource && openedSource.plan === retained
+        && openedSource.sessionId === sessionId && openedSource.binding === binding ? openedSource.kind : undefined;
+    const recordSource = React.useCallback((kind: NonNullable<typeof sourceChecked>) => {
+        if (retained) setOpenedSource({ plan: retained, sessionId, binding, kind });
+    }, [binding, retained, sessionId]);
+    React.useEffect(() => {
+        if (!retained || !mayReadRetainedSource || !presented || sourceChecked) return;
+        const reading = new AbortController();
+        const tellCard = (kind: NonNullable<typeof sourceChecked>) => {
+            if (!reading.signal.aborted && (!binding || binding.isCurrent())) recordSource(kind);
+        };
+        void readNewestRunPlan(sessionId, retained.runRef.runId, { serverId, scope: binding?.scope, signal: reading.signal }).then(
+            result => tellCard(result.kind === 'run_gone' || result.kind === 'plan_gone' ? result.kind : 'checked'),
+            () => tellCard('checked'),
+        );
+        return () => reading.abort();
+    }, [binding, mayReadRetainedSource, presented, recordSource, retained, serverId, sessionId, sourceChecked]);
+    const archived = sourceChecked === 'run_gone';
+    const payload = startedPlan ?? (archived ? retained : draft) ?? original;
     const runs = {
-        offerKey, observedTurnId, started: Boolean(startedPlan), declined, queued, queuedRefusal, summary: original.summary,
+        offerKey, observedTurnId, started: Boolean(startedPlan), declined, changed, queued, queuedRefusal, summary: original.summary,
         sameLocalHome: !explicitServerId || Boolean(cachedServerId && areServerProfileIdentifiersEquivalent(cachedServerId, explicitServerId)),
-        onEdit: props.canSendMessages && scope && !startedPlan && !declined && !queued && !observedTurnId
+        onEdit: props.canSendMessages && scope && !startedPlan && !declined && !changed && !queued && !observedTurnId
             ? (content: PlanCardContent) => writeDraft(PlanOutputV1Schema.parse(reviseAuthoredPlan(payload, content)))
             : undefined,
         onCancelEdit: () => writeDraft(null),
     };
-    const body = { ...props, payload, serverId, runs, isSharedTranscript };
+    const body = { ...props, payload, serverId, runs, isSharedTranscript, sourceChecked, recordSource, recordAnswer };
     return payload.tasks?.length ? <PlanOutputWithTasks key={offerKey} {...body} /> : <PlanOutputMessageCardBody {...body} />;
 }
 
@@ -237,6 +278,7 @@ type RunPlanPresentation = Readonly<{
     observedTurnId?: string;
     started: boolean;
     declined: boolean;
+    changed: boolean;
     queued: boolean;
     queuedRefusal: boolean;
     summary: string;
@@ -248,6 +290,9 @@ type RunPlanPresentation = Readonly<{
 type PlanOutputBodyProps = PlanOutputMessageCardProps & Readonly<{
     runs: RunPlanPresentation;
     isSharedTranscript: boolean;
+    sourceChecked?: 'checked' | 'run_gone' | 'plan_gone';
+    recordSource: (kind: 'run_gone' | 'plan_gone') => void;
+    recordAnswer: (text: string) => void;
     taskSave?: ReturnType<typeof usePlanTaskSave>;
     stepAgents?: ReturnType<typeof usePlanStepAgentDraft>;
     draftTasks?: PlanOutputV1['tasks'];
@@ -258,14 +303,14 @@ function PlanOutputWithTasks(props: PlanOutputBodyProps) {
     const taskSave = usePlanTaskSave({
         sessionId: props.sessionId, serverId: props.serverId, source: { kind: 'plan_run', id: props.payload.runRef.runId },
         tasks: props.payload.tasks ?? [], milestones: props.payload.milestones,
-        visible: props.canSendMessages && presented, answered: props.runs.started || props.runs.declined || Boolean(props.runs.observedTurnId),
+        visible: props.canSendMessages && presented, answered: props.runs.started || props.runs.declined || props.runs.changed || Boolean(props.runs.observedTurnId),
     });
     const stepAgents = usePlanStepAgentDraft({
         tasks: props.payload.tasks,
         taskSave,
         serverId: props.serverId,
         version: props.payload.generatedAtMs,
-        editable: props.canSendMessages && !props.runs.started && !props.runs.declined && !props.runs.queued && !props.runs.observedTurnId,
+        editable: props.canSendMessages && !props.runs.started && !props.runs.declined && !props.runs.changed && !props.runs.queued && !props.runs.observedTurnId,
     });
     return <PlanOutputMessageCardBody {...props} taskSave={taskSave} stepAgents={stepAgents} draftTasks={stepAgents.draftTasks} />;
 }
@@ -278,8 +323,9 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
     const runId = props.payload.runRef?.runId;
     const { offerKey, observedTurnId } = runs;
     const { start, state } = usePlanStart(offerKey, observedTurnId);
+    const archived = props.sourceChecked === 'run_gone';
     const projectReplacement = Boolean(runId && props.canSendMessages && !isSharedTranscript
-        && (state.status === 'waiting' || state.status === 'not_sent' || state.status === 'overtaken')
+        && (archived || state.status === 'waiting' || state.status === 'not_sent' || state.status === 'overtaken')
         && runs.sameLocalHome);
     const messages = useSessionMessagesById(props.sessionId, projectReplacement, { textUpdates: false });
     let replacement: Readonly<{ routeId: string; generatedAtMs: number }> | undefined;
@@ -296,32 +342,65 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         : runId ? buildSessionExecutionRunRouteHref({ sessionId: props.sessionId, serverId, runId }) : null);
     const overtaken: PlanCardState = { kind: 'overtaken', onOpenCurrent: openCurrent };
     const context = usePlanCardContext(isSharedTranscript ? null : props.sessionId, serverId, props.canSendMessages);
-    const canStart = props.canSendMessages && !runs.started && !runs.declined && !runs.queued && !observedTurnId;
-    const canSendMessagesRef = React.useRef(canStart);
+    const outsideEntry = useSharedSessionTaskItems(taskSave?.account?.scope, props.sessionId)?.outsideEntry;
+    const canDecide = props.canSendMessages && !replacement && !runs.started && !runs.declined && !runs.queued && !observedTurnId
+        && state.status !== 'declined_offer' && state.status !== 'overtaken';
+    const { sourceChecked } = props;
+    const retainedTasks = archived && props.payload.summary.trim() && Boolean(props.payload.tasks?.length);
+    const changed = runs.changed || sourceChecked === 'plan_gone' || state.status === 'changed_offer';
+    const canStart = canDecide && !changed && !archived && (!props.retainedMessagePlan || sourceChecked === 'checked');
+    const canSave = canStart || Boolean(canDecide && !runs.changed && retainedTasks);
+    const currentDecision = React.useRef({ canStart, canSave });
     React.useLayoutEffect(() => {
-        canSendMessagesRef.current = canStart;
-    }, [canStart]);
+        currentDecision.current = { canStart, canSave };
+        return () => { currentDecision.current = { canStart: false, canSave: false }; };
+    }, [canStart, canSave]);
 
     const [starting, setStarting] = React.useState(false);
     const runUnlessOvertaken = (
         perform: (account: ServerAccountScopeLifetime | null) => ReturnType<Parameters<typeof start>[0]>,
-        checkQueuedInput = true,
+        operation: 'start' | 'decline' | 'save',
     ) => {
-        if (!canSendMessagesRef.current) return Promise.resolve(false);
+        if (!(operation === 'save' ? currentDecision.current.canSave : currentDecision.current.canStart)) return Promise.resolve(false);
         const account = taskSave?.account ?? (serverId ? readCurrentServerCredentialAccountScopeLifetime(serverId) : null);
         return start(async () => {
             if (runId) {
                 // Asked before any Task is saved. When the Run should say and doesn't, nothing is saved or sent.
                 const newest = await readNewestRunPlan(props.sessionId, runId, { serverId, scope: account?.scope });
-                if (newest === undefined) throw new Error(t('session.planOutput.newestUnknown'));
-                if (newest && newest.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
+                if (newest.kind === 'unreadable') throw new Error(t('session.planOutput.newestUnknown'));
+                if (newest.kind === 'read' && newest.plan.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
+                if (newest.kind === 'plan_gone' || newest.kind === 'run_gone') {
+                    if (account && !account.isCurrent()) return 'not_released';
+                    props.recordSource(newest.kind);
+                    if (newest.kind !== 'run_gone' || operation !== 'save' || !retainedTasks) return 'changed_offer';
+                }
             }
             if (account && !account.isCurrent()) return 'not_released';
-            if (checkQueuedInput && taskSave && offerKey && account && await hasQueuedSessionInputAtHome({
-                scope: account.scope, sessionId: props.sessionId, localId: offerKey, isCurrent: account.isCurrent,
-            })) {
-                await sync.fetchPendingMessages(props.sessionId, account.scope, undefined, { accountLifetime: account, invalidateSnapshot: true });
-                return 'not_released';
+            const savingArchived = operation === 'save' && archived;
+            if (savingArchived && (!offerKey || !account)) throw new Error(t('session.planOutput.newestUnknown'));
+            if (operation !== 'decline' && taskSave && offerKey && account) {
+                const input = { scope: account.scope, sessionId: props.sessionId, localId: offerKey, isCurrent: account.isCurrent };
+                let queued: boolean;
+                let answerText: string | undefined;
+                try {
+                    queued = await hasQueuedSessionInputAtHome(input);
+                    // A Pending answer can become committed between the two Home reads.
+                    if (savingArchived) answerText = await readCommittedSessionInputText(input);
+                } catch (error) {
+                    if (!savingArchived) throw error;
+                    if (!account.isCurrent()) return 'not_released';
+                    throw new Error(t('session.planOutput.newestUnknown'));
+                }
+                if (savingArchived && (!account.isCurrent() || !currentDecision.current.canSave)) return 'not_released';
+                if (answerText !== undefined) {
+                    if (readRunPlanAnswer(answerText).kind === 'unreadable') throw new Error(t('session.planOutput.newestUnknown'));
+                    props.recordAnswer(answerText);
+                    return 'not_released';
+                }
+                if (queued) {
+                    await sync.fetchPendingMessages(props.sessionId, account.scope, undefined, { accountLifetime: account, invalidateSnapshot: true });
+                    return 'not_released';
+                }
             }
             return perform(account);
         });
@@ -337,7 +416,7 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
                 accountLifetime: prepared?.account ?? account ?? undefined,
             });
             return delivery.persistence === 'pending' || delivery.providerAcceptancePending ? 'queued_input' : 'delivered_input';
-        }).catch(() => undefined), { tag: 'PlanOutputMessageCard.adoptPlan' });
+        }, 'start').catch(() => undefined), { tag: 'PlanOutputMessageCard.adoptPlan' });
     };
 
     const handleDecline = async () => {
@@ -348,19 +427,23 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
                 sessionId: props.sessionId, serverId, localId: offerKey, accountLifetime: account ?? undefined,
             }, declinedPlanAnswer({ summary: runs.summary, key: offerKey }), t('session.planOutput.decline'));
             return delivery.persistence === 'pending' || delivery.providerAcceptancePending ? 'revision_requested' : 'declined_offer';
-        }, false).catch(() => undefined);
+        }, 'decline').catch(() => undefined);
     };
 
     const saveTasks = async (save: NonNullable<typeof taskSave>['save']) => {
         setStarting(false);
         await runUnlessOvertaken(async account => {
-            await save(account ?? undefined, props.draftTasks);
+            await save(account ?? undefined, archived ? undefined : props.draftTasks);
             return 'not_released';
-        }).catch(() => undefined);
+        }, 'save').catch(() => undefined);
     };
 
-    const cardState: PlanCardState = runs.declined ? { kind: 'closed' } : runs.started ? { kind: 'started' }
-        : runs.queued ? { kind: 'queued', ...(runs.queuedRefusal ? { note: t('session.pendingActivation.queued.title') } : {}) } : (() => {
+    const cardState: PlanCardState = runs.declined || state.status === 'declined_offer' ? { kind: 'closed' }
+        : runs.started ? { kind: 'started' }
+        : runs.changed ? { kind: 'changed' }
+        : runs.queued ? { kind: 'queued', ...(runs.queuedRefusal ? { note: t('session.pendingActivation.queued.title') } : {}) }
+        : replacement && !observedTurnId ? overtaken
+        : (archived || changed) && state.status === 'waiting' ? { kind: 'changed' } : (() => {
         switch (state.status) {
             case 'observed_turn': return { kind: 'delivered' };
             case 'started': return { kind: 'started' };
@@ -369,28 +452,27 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
             case 'overtaken': return overtaken;
             case 'sending': return { kind: 'sending', starts: starting };
             case 'unconfirmed': return { kind: 'notSent', reason: t('errors.permissionAnswerUnconfirmed') };
-            case 'not_sent': return replacement ? overtaken : { kind: 'notSent', reason: getErrorMessage(state.error) || t('session.planOutput.failedToAdopt') };
+            case 'not_sent': return { kind: 'notSent', reason: getErrorMessage(state.error) || t('session.planOutput.failedToAdopt') };
             case 'changed_offer': return { kind: 'changed' };
-            case 'declined_offer': return { kind: 'closed' };
-            case 'waiting': return replacement ? overtaken : { kind: props.canSendMessages ? 'waiting' : 'readOnly' };
+            case 'waiting': return { kind: props.canSendMessages ? 'waiting' : 'readOnly' };
         }
     })();
     const content = projectPlanOutputContent(props.payload);
     return {
-        saveAsNew: taskSave && (cardState.kind === 'waiting' || cardState.kind === 'notSent')
+        saveAsNew: canSave && taskSave && (cardState.kind === 'waiting' || cardState.kind === 'notSent' || (archived && cardState.kind === 'changed'))
             ? () => saveTasks(taskSave.saveAsNew) : null,
         model: {
-            ...context,
-            content: props.stepAgents ? { ...content, steps: props.stepAgents.decorate(content.steps) } : content,
-            renderStepAgentPicker: props.stepAgents?.renderPicker,
-            editContent: runs.onEdit ? projectPlanOutputContent(props.payload, true) : undefined,
-            onEdit: runs.onEdit,
+            ...context, outsideEntry,
+            content: !archived && props.stepAgents ? { ...content, steps: props.stepAgents.decorate(content.steps) } : content,
+            renderStepAgentPicker: canStart ? props.stepAgents?.renderPicker : undefined,
+            editContent: canStart && runs.onEdit ? projectPlanOutputContent(props.payload, true) : undefined,
+            onEdit: canStart ? runs.onEdit : undefined,
             onCancelEdit: runs.onCancelEdit,
-            state: cardState, primary: 'start',
+            state: cardState, primary: archived ? 'save' : 'start',
             startHeld: Boolean(taskSave && planTasksHoldStart(taskSave.state)),
             onStart: canStart ? handleStart : undefined,
             onDecline: canStart && offerKey ? handleDecline : undefined,
-            onSave: canStart && taskSave && canSavePlanTasks(taskSave.state)
+            onSave: canSave && taskSave && canSavePlanTasks(taskSave.state)
                 ? () => { void saveTasks(taskSave.save); } : undefined,
         },
     };

@@ -52,6 +52,7 @@ export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObjec
   details: z.optional(z.string()),
   about: z.optional(asProtocolZod(TriageEntryRefV1Schema).check(z.refine(ref => !isInternalTaskReferenceV1(ref)))),
   howTested: z.optional(z.string().check(z.trim())),
+  parts: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   agent: z.optional(PlanStepAgentV1Schema),
   blockedBy: z.optional(z.array(planTaskId())),
   baseFromTaskId: z.optional(planTaskId()),

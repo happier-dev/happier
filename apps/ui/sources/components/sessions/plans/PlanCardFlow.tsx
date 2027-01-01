@@ -11,6 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import type { PlanCardStep, PlanStepAgentPicker } from './planCardModel';
+import { PlanFlowParts, PlanFlowPartsCount, planFlowPartsHeight } from './PlanStepParts';
 import { readPlanStepAgent } from './planStepPresentation';
 
 const keyOf = (step: PlanCardStep) => step.id;
@@ -20,8 +21,14 @@ export function PlanCardFlow({ steps, leadMark, renderAgentPicker, testID }: Rea
     steps: readonly PlanCardStep[]; leadMark?: React.ReactNode; renderAgentPicker?: PlanStepAgentPicker; testID: string;
 }>) {
     const [openKey, setOpenKey] = React.useState<string | null>(null);
+    const [allParts, setAllParts] = React.useState(false);
+    // Pressing the open step closes it again.
+    const onOpenChange = (key: string | null) => {
+        setOpenKey(current => current === key ? null : key);
+        setAllParts(false);
+    };
     const model = useHappierCollection({
-        items: steps, keyOf, selection: 'none', openKey, onOpenChange: setOpenKey, expandable: false,
+        items: steps, keyOf, selection: 'none', openKey, onOpenChange, expandable: false,
     });
     const byId = new Map(steps.map(step => [step.id, step]));
     const { before, columns, edges } = projectTaskFlow(steps.map(step => ({ id: step.id, blockedBy: step.blockedBy })));
@@ -35,11 +42,17 @@ export function PlanCardFlow({ steps, leadMark, renderAgentPicker, testID }: Rea
         title: step => step.title,
         glyph: step => readPlanStepAgent(step, leadMark).mark,
         titleMeta: step => readPlanStepAgent(step, leadMark).label,
-        accessibilityLabel: step => [step.title, readPlanStepAgent(step, leadMark).label, after(step)].filter(Boolean).join('. '),
+        accessibilityLabel: step => [step.title, readPlanStepAgent(step, leadMark).label, step.parts?.length ? t('session.planOutput.partsCount', { count: step.parts.length }) : null, after(step)].filter(Boolean).join('. '),
     };
     const flow: CollectionProps<PlanCardStep>['flow'] = {
         graphFit: 'width',
-        nodeForItem: step => ({ column: columns.get(step.id) ?? 0 }),
+        nodeForItem: step => ({
+            column: columns.get(step.id) ?? 0,
+            ...(step.parts?.length ? { insideHeight: step.id === openKey ? planFlowPartsHeight(step.parts.length, allParts) : 0 } : {}),
+        }),
+        renderEnd: step => step.parts?.length ? <PlanFlowPartsCount count={step.parts.length} open={step.id === openKey} /> : null,
+        renderInside: step => step.parts?.length
+            ? <PlanFlowParts stepId={step.id} parts={step.parts} all={allParts} onToggleAll={() => setAllParts(all => !all)} /> : null,
         edges,
         isInset: step => step.who?.kind === 'lead',
     };

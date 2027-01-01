@@ -19,6 +19,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { PlanCardFlow } from './PlanCardFlow';
 import { readPlanStepAgent } from './planStepPresentation';
+import { PlanPartsList, PlanPartsToggle } from './PlanStepParts';
 import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
 
@@ -289,52 +290,52 @@ export function PlanSteps(props: Readonly<{
     const marked = props.steps.some(step => step.who !== undefined);
     return (
         <View accessibilityRole="list" style={styles.steps}>
-            {props.steps.map((step, index) => {
-                const { label: name, mark } = readPlanStepAgent(step, props.leadMark);
-                const picker = name ? props.renderAgentPicker?.(step.id, name) : null;
-                const test = step.howTested ? `${t('session.planOutput.howTested')}: ${step.howTested}` : null;
-                return (
-                    <View key={step.id} style={styles.markRow}>
-                        {props.numbered ? <Text style={[styles.quiet, styles.number]}>{index + 1}</Text> : null}
-                        {marked ? (
-                            <View style={styles.mark}>{mark}</View>
-                        ) : null}
-                        <View style={[styles.grow, styles.stepWords]}>
-                            {props.renderField ? (
-                                <>
-                                    {props.renderField(step.id, step.title, { selectable: true, style: styles.stepTitle })}
-                                    <StepFacts who={picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
-                                        detail={step.detail ? props.renderField(`${step.id}:details`, step.detail, { selectable: true, style: styles.quiet }) : null} />
-                                </>
-                            ) : (
-                                <>
-                                    <Text selectable style={styles.stepTitle}>{step.title}</Text>
-                                    {picker ? <StepFacts who={picker} detail={step.detail ? <Text selectable style={styles.quiet}>{step.detail}</Text> : null} />
-                                        : name || step.detail ? <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text> : null}
-                                </>
-                            )}
-                            {test ? (props.renderField
-                                ? props.renderField(`${step.id}:howTested`, test, { selectable: true, style: styles.quiet })
-                                : <Text selectable style={styles.quiet}>{test}</Text>) : null}
-                        </View>
-                    </View>
-                );
-            })}
+            {props.steps.map((step, index) => <PlanStepRow key={step.id} {...props} step={step} number={props.numbered ? index + 1 : undefined} marked={marked} />)}
         </View>
     );
 }
 
-/** Who does the step, then what comes out of it: one line while both fit, otherwise the details take the whole line below. */
-function StepFacts({ who, detail }: Readonly<{ who: React.ReactNode; detail: React.ReactNode }>) {
+function PlanStepRow({ step, number, marked, leadMark, renderField, renderAgentPicker }: Pick<React.ComponentProps<typeof PlanSteps>, 'leadMark' | 'renderField' | 'renderAgentPicker'>
+    & Readonly<{ step: PlanCardStep; number?: number; marked: boolean }>) {
     const styles = stylesheet;
-    if (!who || !detail) return who ?? detail;
+    const [open, setOpen] = React.useState(false);
+    const { label: name, mark } = readPlanStepAgent(step, leadMark);
+    const picker = name ? renderAgentPicker?.(step.id, name) : null;
+    const test = step.howTested ? `${t('session.planOutput.howTested')}: ${step.howTested}` : null;
+    const field: PlanFieldRenderer = renderField ?? ((_id, value, textProps) => <Text {...textProps}>{value}</Text>);
+    const quiet = { selectable: true, style: styles.quiet };
+    const parts = step.parts?.length ? step.parts : null;
+    const toggle = parts ? <PlanPartsToggle stepId={step.id} count={parts.length} open={open} onPress={() => setOpen(current => !current)} /> : null;
+    return (
+        <View style={styles.markRow}>
+            {number === undefined ? null : <Text style={[styles.quiet, styles.number]}>{number}</Text>}
+            {marked ? <View style={styles.mark}>{mark}</View> : null}
+            <View style={[styles.grow, styles.stepWords]}>
+                {field(step.id, step.title, { selectable: true, style: styles.stepTitle })}
+                {renderField || picker || toggle ? (
+                    <StepFacts who={picker ?? (name ? <Text selectable style={styles.quiet}>{name}</Text> : null)}
+                        detail={step.detail ? field(`${step.id}:details`, step.detail, quiet) : null} parts={toggle} />
+                ) : name || step.detail ? <Text selectable style={styles.quiet}>{[name, step.detail].filter(Boolean).join(' · ')}</Text> : null}
+                {parts && open ? <PlanPartsList parts={parts} {...(renderField ? { renderPart: (index, part, textProps) => renderField(`${step.id}:part:${index}`, part, textProps) } : {})} /> : null}
+                {test ? field(`${step.id}:howTested`, test, quiet) : null}
+            </View>
+        </View>
+    );
+}
+
+/** Who does the step, what comes out of it and how many parts it has: one line while they fit, otherwise each takes the line below. */
+function StepFacts({ who, detail, parts }: Readonly<{ who: React.ReactNode; detail: React.ReactNode; parts?: React.ReactNode }>) {
+    const styles = stylesheet;
+    const facts = [who, detail, parts].filter(Boolean);
+    if (facts.length < 2) return facts[0] ?? null;
     return (
         <View style={styles.facts}>
-            {who}
-            <View style={styles.factsDetail}>
-                <Text style={[styles.quiet, styles.factsDot]} accessible={false} aria-hidden>·</Text>
-                {detail}
-            </View>
+            {facts.map((fact, index) => index === 0 ? <React.Fragment key={index}>{fact}</React.Fragment> : (
+                <View key={index} style={[styles.factsDetail, parts ? null : styles.factsRest]}>
+                    <Text style={[styles.quiet, styles.factsDot]} accessible={false} aria-hidden>·</Text>
+                    {fact}
+                </View>
+            ))}
         </View>
     );
 }
@@ -567,9 +568,9 @@ function PlanFooter(props: Readonly<{
     const saveLeads = model.primary === 'save' && model.onSave !== undefined;
     const start = decidable && model.onStart ? (
         <RoundButton key="start" controlRef={saveLeads ? undefined : props.primaryControlRef} testID={`${testID}-start`} size="small" display={saveLeads ? 'secondary' : 'default'} loading={state.kind === 'sending' && state.starts} disabled={sending || model.startHeld || model.answersHeld}
-            title={model.startLabel ?? t('session.planOutput.startWork')} action={async () => model.onStart?.()} />
+            title={model.startLabel ?? t(model.outsideEntry && model.onSave ? 'session.planOutput.saveAndStart' : 'session.planOutput.startWork')} action={async () => model.onStart?.()} />
     ) : null;
-    const save = decidable && model.onSave ? (
+    const save = (decidable || state.kind === 'changed') && model.onSave ? (
         <RoundButton key="save" controlRef={saveLeads ? props.primaryControlRef : undefined} testID={`${testID}-save`} size="small" display={saveLeads ? 'default' : 'secondary'} disabled={sending || model.answersHeld}
             title={t('session.planOutput.saveTasks')} onPress={model.onSave} />
     ) : null;
@@ -645,7 +646,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     stepTitle: { color: theme.colors.text.primary, ...Typography.variant('label') },
     // The dot stands in the gap before the details. Once they wrap it lies outside the row, which cuts it off.
     facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 14, marginHorizontal: -4, paddingHorizontal: 4, ...CUT_BESIDE },
-    factsDetail: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+    factsDetail: { flexShrink: 1, minWidth: 0 },
+    factsRest: { flexGrow: 1 },
     factsDot: { position: 'absolute', left: -10, width: 5, textAlign: 'center' },
     framedSwitch: { flexDirection: 'row', justifyContent: 'flex-end' },
     section: { gap: theme.space.s8 },

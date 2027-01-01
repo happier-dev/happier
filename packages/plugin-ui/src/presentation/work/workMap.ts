@@ -40,6 +40,11 @@ export type HappierWorkMapNodeDeclaration = Readonly<{
   group?: boolean;
   /** A closed group that ends with a line of its own under a hairline (the view's `renderDetail`). */
   foot?: boolean;
+  /**
+   * In a graph drawn whole (`graphFit: 'width'`): this card opens in place, and what it holds (the view's `renderInside`)
+   * takes this much under its name. 0 while it is closed.
+   */
+  insideHeight?: number;
   /** Where opening the node leads; absent for a node a read-only map only describes. */
   open?: HappierWorkMapOpenTarget;
 }>;

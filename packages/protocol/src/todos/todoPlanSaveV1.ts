@@ -33,9 +33,10 @@ const digest = (domain: string, value: unknown) =>
   computeCanonicalDomainSeparatedDigest(`happier.task.plan.${domain}.v1`, [JSON.stringify(value)]);
 const partId = (rootId: string, kind: string, position: number) => `plan-${computeCanonicalDomainSeparatedDigest(
   'happier.task.plan.part.v1', [rootId, kind, String(position)])}`;
-const signature = (kind: string, title: string, details?: string, howTested?: string, about?: TodoItemV1['about']) =>
+const signature = (kind: string, title: string, details?: string, howTested?: string, about?: TodoItemV1['about'], parts?: readonly string[]) =>
   digest('part-authorship', [kind, title, details ?? null, ...(howTested ? [howTested] : []),
-    ...(about === undefined ? [] : [[about.source.pluginId, about.source.localId, about.kindId, about.collisionScope, about.entryId]])]);
+    ...(about === undefined ? [] : [[about.source.pluginId, about.source.localId, about.kindId, about.collisionScope, about.entryId]]),
+    ...(parts?.length ? [['parts', ...parts]] : [])]);
 const dependencySignature = (todo: Pick<TodoItemV1, 'blockedBy' | 'planWorker'>) =>
   digest('dependencies', [[...new Set((todo.blockedBy ?? []).map(ref => JSON.stringify(ref)))].sort(), todo.planWorker?.baseFromTaskId ?? null]);
 
@@ -55,6 +56,13 @@ type DraftPart = { kind: 'phase' | 'task'; id: string; signature: string; previo
 const planRootId = (sessionId: string, kind: string, id: string, copy?: string) =>
   `plan-${computeCanonicalDomainSeparatedDigest('happier.task.plan.root.v1', [sessionId, kind, id, ...(copy === undefined ? [] : [copy])])}`;
 
+function appendStepParts(notes: string | undefined, parts: readonly string[] | undefined): string | undefined {
+  if (!parts?.length) return notes;
+  const list = parts.map(part => `- ${part}`).join('\n');
+  if (notes === list || notes?.endsWith(`\n\n${list}`)) return notes;
+  return notes ? `${notes}\n\n${list}` : list;
+}
+
 function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: TodoPlan) {
   const positions = new Map(tasks.map(({ id }, position) => [id, position]));
   const phasePositions = new Map(milestones?.map(({ id }, position) => [id, position]));
@@ -65,6 +73,7 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: 
     ...(milestones?.length ? [task.milestoneId === undefined ? null : phasePositions.get(task.milestoneId)!] : []),
     ...(task.howTested ? [task.howTested] : []),
     ...(task.about === undefined ? [] : [['about', task.about.source.pluginId, task.about.source.localId, task.about.kindId, task.about.collisionScope, task.about.entryId]]),
+    ...(task.parts?.length ? [['parts', ...task.parts]] : []),
   ]);
   // Keep SAVE's digest for existing flat plans, including copies.
   const proposal = digest('authored', milestones?.length
@@ -83,7 +92,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
     ...plan.tasks.map(part => ({ kind: 'task' as const, part })),
   ].map(template => ({ ...template, signature: signature(template.kind, template.part.title, template.part.details,
     template.kind === 'task' ? template.part.howTested : undefined,
-    template.kind === 'task' ? template.part.about : undefined) }));
+    template.kind === 'task' ? template.part.about : undefined,
+    template.kind === 'task' ? template.part.parts : undefined) }));
   const counts = (parts: readonly { signature: string }[]) => {
     const counts = new Map<string, number>();
     for (const { signature } of parts) counts.set(signature, (counts.get(signature) ?? 0) + 1);
@@ -110,6 +120,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
   const parts: DraftPart[] = assigned.map(({ id, kind, signature, previous }, position) => {
     const draft = kind === 'task' ? plan.tasks[position - phases.length]! : undefined;
     const { title, details } = assigned[position]!.part;
+    const notes = appendStepParts(details, draft?.parts);
     const parentId = draft?.milestoneId === undefined ? (grouped ? rootId : undefined) : phaseIds.get(draft.milestoneId);
     const work = draft?.work;
     const baseFromTaskId = draft?.baseFromTaskId === undefined ? undefined : taskIds.get(draft.baseFromTaskId)!;
@@ -117,7 +128,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
     const todo: TodoItemV1 = {
       ...createTodoItemV1({ id, title, createdBy: owner,
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
-        ...(details === undefined ? {} : { notes: details }),
+        ...(notes === undefined ? {} : { notes }),
         ...(draft?.about === undefined ? {} : { about: draft.about }),
         ...(draft?.howTested ? { howTested: draft.howTested } : {}),
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
@@ -161,8 +172,10 @@ function openPlanKvRow(id: string, row: { value: unknown; version: number }): Pl
   return parsed.success && parsed.data.id === id ? { todo: parsed.data, storedTodo: row.value, version: row.version } : null;
 }
 
-function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number): TodoItemV1 {
+function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number, parts?: readonly string[]): TodoItemV1 {
+  const notes = appendStepParts(current.notes, parts);
   return { ...current, parentId: proposed.parentId, updatedAt: now,
+    ...(notes === current.notes ? {} : { notes }),
     ...(proposed.blockedBy === undefined ? {} : { blockedBy: [...(current.blockedBy ?? []), ...proposed.blockedBy.filter(blocker => !current.blockedBy?.includes(blocker))] }),
     // An Agent chosen on the Task before stays; the plan's own base replaces the former one.
     ...(proposed.planWorker === undefined ? {} : { planWorker: { ...proposed.planWorker,
@@ -173,6 +186,7 @@ function adoptPlanTask(current: TodoItemV1, proposed: TodoItemV1, now: number): 
 function compareTodoPlan(plan: TodoPlan, draft: ReturnType<typeof buildParts>, saved: SavedPlan, rows: Rows, now: number) {
   const matched = new Set(draft.parts.map(part => part.id));
   const omitted = saved.parts.filter(part => !matched.has(part.id));
+  const savedIds = new Set(saved.parts.map(({ id }) => id));
   const changed: TodoItemV1[] = [];
   const proposedConditions: TodoItemV1[] = [];
   const unchanged: string[] = [];
@@ -180,16 +194,20 @@ function compareTodoPlan(plan: TodoPlan, draft: ReturnType<typeof buildParts>, s
   const detailsChanged: string[] = [];
   const moved: string[] = [];
   const authored = new Map<string, Pick<SavedPart, 'dependencies' | 'parentId'>>();
-  for (const part of draft.parts) {
+  for (const [position, part] of draft.parts.entries()) {
     const row = rows.get(part.id);
     if (!part.previous) {
       if (!row) changed.push(part.todo);
       else {
-        const next = adoptPlanTask(row.todo, { ...part.todo, parentId: row.todo.parentId ?? part.todo.parentId }, now);
+        // Previously adopted Tasks keep their own description on later plan revisions.
+        const stepParts = savedIds.has(part.id) ? undefined : plan.tasks[position - (plan.milestones?.length ?? 0)]?.parts;
+        const next = adoptPlanTask(row.todo, { ...part.todo, parentId: row.todo.parentId ?? part.todo.parentId }, now, stepParts);
         const changesBlockers = dependencySignature(next) !== dependencySignature(row.todo);
+        const changesNotes = next.notes !== row.todo.notes;
         if (next.parentId !== row.todo.parentId) moved.push(part.id);
         if (changesBlockers) dependenciesChanged.push(part.id);
-        if (next.parentId !== row.todo.parentId || changesBlockers) changed.push(next);
+        if (changesNotes) detailsChanged.push(part.id);
+        if (next.parentId !== row.todo.parentId || changesBlockers || changesNotes) changed.push(next);
       }
     } else if (row) {
       const current = row.todo;
@@ -198,7 +216,9 @@ function compareTodoPlan(plan: TodoPlan, draft: ReturnType<typeof buildParts>, s
       const hasBegun = underWay(current);
       const ownsDependencies = !hasBegun && dependencySignature(current) === part.previous.dependencies;
       const ownsParent = current.parentId === part.previous.parentId;
-      const changeDetails = !part.previous.retained && part.signature !== part.previous.signature;
+      // An issue Task can be matched again after the person moves it out of the job.
+      const changeDetails = !part.previous.retained && row.version === part.previous.version
+        && part.signature !== part.previous.signature;
       const appendRetainedDependencies = part.previous.retained && dependencies !== part.previous.dependencies;
       const revisedConditions = appendRetainedDependencies || (changeDetails && !ownsDependencies)
         ? adoptPlanTask(current, desired, now) : desired;
@@ -336,10 +356,11 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const { rootId, jobTaskId, proposal } = address;
     const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
     const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
-    const partsToSave = initial.parts.map(part => {
+    const partsToSave = initial.parts.map((part, position) => {
       const previous = adopted?.get(part.id)?.todo;
       if (!previous) return part;
-      return { ...part, todo: adoptPlanTask(previous, part.todo, now) };
+      const stepParts = draft.tasks[position - (draft.milestones?.length ?? 0)]?.parts;
+      return { ...part, todo: adoptPlanTask(previous, part.todo, now, stepParts) };
     });
     const rows = partsToSave.map(part => part.todo);
     if (jobTaskId !== undefined) rows.unshift(existingJob?.todo ?? createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title

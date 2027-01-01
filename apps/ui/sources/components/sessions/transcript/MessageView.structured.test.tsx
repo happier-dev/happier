@@ -12,6 +12,8 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { loadReviewRunComments, resetReviewRunCommentsForTests } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { AppSessionTranscriptSourceProvider } from './source/appSessionTranscriptSource';
+import { renderScreen as renderAppScreen } from '@/dev/testkit/render/renderScreen';
 import { createReducer, reducer } from "@happier-dev/session-core/reducer";
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
@@ -131,7 +133,7 @@ vi.mock('@/components/sessions/transcript/transcriptRowActionVisibility', () => 
     shouldShowTranscriptRowPinAction: () => false,
 }));
 
-await initializeRealAppRuntimeForTests();
+await initializeRealAppRuntimeForTests({ prepareSessionDrafts: true });
 const { sync } = await import('@/sync/sync');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { currentPendingEnqueueAck } = await import('@/sync/engine/pending/pendingQueueV2.testHelpers');
@@ -1859,16 +1861,18 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             meta: { happier: { kind: 'plan_output.v1', payload: plan } },
         };
 
-        const screen = await renderScreen(
-            <MessageView
-                message={message}
-                metadata={null}
-                sessionId="s1"
-                interaction={sessionInteraction}
-            />,
+        const screen = await renderAppScreen(
+            <AppSessionTranscriptSourceProvider sessionId="s1" serverId={served.homes.review!.id} interaction={sessionInteraction}>
+                <MessageView
+                    message={message}
+                    metadata={null}
+                    sessionId="s1"
+                    interaction={sessionInteraction}
+                />
+            </AppSessionTranscriptSourceProvider>,
         );
 
-        expect(screen.findByTestId('plan-card-start')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('plan-card-start')).not.toBeNull());
         await screen.pressByTestIdAsync('plan-card-start');
 
         await vi.waitFor(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));

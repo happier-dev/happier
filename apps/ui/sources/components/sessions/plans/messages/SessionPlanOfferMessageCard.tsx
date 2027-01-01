@@ -16,6 +16,7 @@ import { usePlanInputDelivery } from '@/components/sessions/plans/useNativePlanT
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
+import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -59,6 +60,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         answered: offer.status !== 'waiting' && !continuing,
     });
     const { account } = taskSave;
+    const outsideEntry = useSharedSessionTaskItems(account?.scope, sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
         tasks, taskSave, serverId,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
@@ -170,7 +172,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const model: PlanCardModel = {
         content: { ...content, steps: stepAgents.decorate(content.steps) },
         renderStepAgentPicker: stepAgents.renderPicker,
-        ...context,
+        ...context, outsideEntry,
         state,
         primary: continuing ? 'save' : 'start',
         startHeld: startsTasks && planTasksHoldStart(taskSave.state),

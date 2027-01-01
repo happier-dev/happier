@@ -30,7 +30,7 @@ type GraphMetrics = Readonly<{
 }>;
 
 type GraphPoint = Readonly<{ x: number; y: number }>;
-export type WorkMapGraphCard = GraphPoint & Readonly<{ nodeId: string; width: number; height: number; labelLines?: number }>;
+export type WorkMapGraphCard = GraphPoint & Readonly<{ nodeId: string; width: number; height: number; labelLines?: number; insideHeight?: number }>;
 
 export type WorkMapGraphLine = Readonly<{
   edge: HappierWorkMapGraphEdge;
@@ -335,12 +335,17 @@ const FIT_LABEL_LINE = 18;
 const FIT_CARD_FURNITURE = 52;
 const FIT_LETTER = 7;
 const FIT_WIDE_LETTER = 13;
+/** What a card that opens says at its end, beside the name. */
+const FIT_END = 34;
+/** The share of the width an open card's column takes, beside two others and beside more. */
+const FIT_OPEN_SHARE = 0.44;
+const FIT_OPEN_SHARE_MANY = 0.36;
 const FIT_ARROW = 6;
 /** Beside the cards, going down: the first line's room, and what each further line adds. */
 const FIT_SIDE = 28;
 const FIT_LANE = 6;
 
-type FitNode = Pick<GraphNode, 'nodeId' | 'column'> & Readonly<{ label: string }>;
+type FitNode = Pick<GraphNode, 'nodeId' | 'column'> & Readonly<{ label: string; insideHeight?: number }>;
 
 /**
  * A few cards without phases, drawn whole inside `width`: across while every column can be read, otherwise from top to
@@ -351,7 +356,7 @@ export function layoutFittedWorkMapGraph(nodes: readonly FitNode[], edges: reado
   const joined = edges.filter(({ from, to }) => ids.has(from) && ids.has(to));
   const columns = Math.max(0, ...nodes.map(({ column = 0 }) => column)) + 1;
   const cardWidth = (width - FIT_GAP_ACROSS * (columns - 1)) / columns;
-  const drawn = cardWidth >= FIT_CARD_MIN ? fitAcross(nodes, joined, columns, cardWidth) : fitDown(nodes, joined, width);
+  const drawn = cardWidth >= FIT_CARD_MIN ? fitAcross(nodes, joined, columns, width) : fitDown(nodes, joined, width);
   return {
     ...drawn, width, looseNotes: [], spinePath: '', spineDots: [],
     visibleIdByNodeId: new Map(nodes.map(({ nodeId }) => [nodeId, nodeId])),
@@ -367,8 +372,8 @@ function fittedLine(edge: HappierWorkMapGraphEdge, path: string, arrow: string, 
 }
 
 /** The lines a name takes beside its mark, whole words on each, and the height of a card that holds them. */
-function fitLabel(label: string, cardWidth: number, most: number) {
-  const room = cardWidth - FIT_CARD_FURNITURE;
+function fitLabel({ label, insideHeight }: FitNode, cardWidth: number, most: number) {
+  const room = cardWidth - FIT_CARD_FURNITURE - (insideHeight === undefined ? 0 : FIT_END);
   let labelLines = 1;
   let used = 0;
   for (const word of label.split(' ')) {
@@ -382,24 +387,36 @@ function fitLabel(label: string, cardWidth: number, most: number) {
   return { labelLines, height: FIT_CARD_HEIGHT + (labelLines - 1) * FIT_LABEL_LINE };
 }
 
-function fitAcross(nodes: readonly FitNode[], edges: readonly HappierWorkMapGraphEdge[], columns: number, cardWidth: number) {
+function fitAcross(nodes: readonly FitNode[], edges: readonly HappierWorkMapGraphEdge[], columns: number, width: number) {
+  const room = width - FIT_GAP_ACROSS * (columns - 1);
+  const openNode = nodes.find(({ insideHeight }) => insideHeight);
+  const openColumn = openNode && (openNode.column ?? 0);
+  // An open card's column is wider, as far as the others can still show their words.
+  const openWidth = openColumn === undefined ? 0 : Math.max(room / columns,
+    Math.min(width * (columns > 3 ? FIT_OPEN_SHARE_MANY : FIT_OPEN_SHARE), room - (columns - 1) * FIT_CARD_MIN));
+  const widthOf = (index: number) => openColumn === undefined ? room / columns : index === openColumn ? openWidth : (room - openWidth) / (columns - 1);
+  let left = 0;
   // The cards of one column are equally tall: as tall as its longest name needs.
   const byColumn = Array.from({ length: columns }, (_, index) => {
     const members = nodes.filter(({ column = 0 }) => column === index);
-    const labelLines = Math.max(1, ...members.map(({ label }) => fitLabel(label, cardWidth, 3).labelLines));
+    const cardWidth = widthOf(index);
+    const x = left;
+    left += cardWidth + FIT_GAP_ACROSS;
+    const labelLines = Math.max(1, ...members.map((node) => fitLabel(node, cardWidth, 3).labelLines));
     const cardHeight = FIT_CARD_HEIGHT + (labelLines - 1) * FIT_LABEL_LINE;
-    return { members, labelLines, cardHeight, pitch: cardHeight + FIT_GAP_IN_COLUMN };
+    return { members, labelLines, cardWidth, x, cardHeight, pitch: cardHeight + FIT_GAP_IN_COLUMN };
   });
-  const height = Math.max(0, ...byColumn.map(({ members, pitch }) => members.length * pitch - FIT_GAP_IN_COLUMN));
+  const closedHeight = Math.max(0, ...byColumn.map(({ members, pitch }) => members.length * pitch - FIT_GAP_IN_COLUMN));
   const cards = new Map<string, WorkMapGraphCard>();
-  const middleOf = (nodeId: string) => cards.get(nodeId)!.y + cards.get(nodeId)!.height / 2;
-  byColumn.forEach(({ members, labelLines, cardHeight, pitch }, index) => {
-    const even = (height - (members.length * pitch - FIT_GAP_IN_COLUMN) + cardHeight) / 2;
+  // A line ends beside the name, also where the card holds more under it.
+  const middleOf = (nodeId: string) => cards.get(nodeId)!.y + (cards.get(nodeId)!.height - (cards.get(nodeId)!.insideHeight ?? 0)) / 2;
+  byColumn.forEach(({ members, labelLines, cardWidth, x, cardHeight, pitch }) => {
+    const even = (closedHeight - (members.length * pitch - FIT_GAP_IN_COLUMN) + cardHeight) / 2;
     // A card stands level with what it waits for, as far as its neighbours leave room.
     const wanted = members.map(({ nodeId }, row) => {
       const before = edges.filter(({ from, to }) => to === nodeId && cards.has(from)).map(({ from }) => middleOf(from));
       const y = before.length === 0 ? even + row * pitch : before.reduce((sum, value) => sum + value, 0) / before.length;
-      return { nodeId, y: Math.min(Math.max(y, cardHeight / 2), height - cardHeight / 2) };
+      return { nodeId, y: Math.min(Math.max(y, cardHeight / 2), closedHeight - cardHeight / 2) };
     }).sort((a, b) => a.y - b.y);
     // Several cards after the same one spread evenly around it.
     const spread = wanted.length > 1 && wanted.every(({ y }) => y === wanted[0]!.y);
@@ -409,16 +426,26 @@ function fitAcross(nodes: readonly FitNode[], edges: readonly HappierWorkMapGrap
       floor = at + pitch;
       return { nodeId, y: at };
     });
-    let ceiling = height - cardHeight / 2;
+    let ceiling = closedHeight - cardHeight / 2;
     for (const { nodeId, y } of placed.reverse()) {
       const at = Math.min(y, ceiling);
-      cards.set(nodeId, { nodeId, x: index * (cardWidth + FIT_GAP_ACROSS), y: at - cardHeight / 2, width: cardWidth, height: cardHeight, labelLines });
+      cards.set(nodeId, { nodeId, x, y: at - cardHeight / 2, width: cardWidth, height: cardHeight, labelLines });
       ceiling = at - pitch;
     }
   });
+  // What a card holds moves only the cards under it.
+  for (const { members } of byColumn) {
+    let below = 0;
+    for (const { nodeId, insideHeight = 0 } of [...members].sort((a, b) => cards.get(a.nodeId)!.y - cards.get(b.nodeId)!.y)) {
+      const card = cards.get(nodeId)!;
+      cards.set(nodeId, { ...card, y: card.y + below, height: card.height + insideHeight, insideHeight });
+      below += insideHeight;
+    }
+  }
+  const height = Math.max(0, ...[...cards.values()].map((card) => card.y + card.height));
   const columnOf = new Map(nodes.map(({ nodeId, column = 0 }) => [nodeId, column]));
   const lines = edges.map((edge) => {
-    const start = { x: cards.get(edge.from)!.x + cardWidth, y: middleOf(edge.from) };
+    const start = { x: cards.get(edge.from)!.x + cards.get(edge.from)!.width, y: middleOf(edge.from) };
     const end = { x: cards.get(edge.to)!.x, y: middleOf(edge.to) };
     // A line that skips a column goes between its cards, never behind one.
     const passed = byColumn.slice(columnOf.get(edge.from)! + 1, columnOf.get(edge.to)!)
@@ -450,11 +477,15 @@ function fitDown(nodes: readonly FitNode[], edges: readonly HappierWorkMapGraphE
   const wayOf = ({ from, to }: HappierWorkMapGraphEdge) => targets.get(from)!.length > 1 ? `from:${from}` : `to:${to}`;
   const ways = [...new Set(edges.filter((edge) => !straight(edge)).map(wayOf))];
   const side = FIT_SIDE + FIT_LANE * Math.max(0, Math.ceil(ways.length / 2) - 1);
-  const boxes = order.map(({ label }) => fitLabel(label, width - 2 * side, 2));
+  const boxes = order.map((node) => {
+    const { insideHeight = 0 } = node;
+    const { labelLines, height } = fitLabel(node, width - 2 * side, 2);
+    return { labelLines, height: height + insideHeight, insideHeight };
+  });
   const tops = boxes.map((_, index) => boxes.slice(0, index).reduce((sum, box) => sum + box.height + FIT_GAP_DOWN, 0));
   const lines = edges.map((edge) => {
     const [from, to] = [row.get(edge.from)!, row.get(edge.to)!];
-    const middle = (index: number) => tops[index]! + boxes[index]!.height / 2;
+    const middle = (index: number) => tops[index]! + (boxes[index]!.height - boxes[index]!.insideHeight) / 2;
     if (straight(edge)) {
       const [start, end] = [{ x: width / 2, y: tops[from]! + boxes[from]!.height }, { x: width / 2, y: tops[to]! }];
       return fittedLine(edge, `M${start.x} ${start.y}V${end.y}`, arrowDown(end), start, end);

@@ -57,15 +57,19 @@ function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
     return offers;
 }
 
-/** The newest plan of a Run. Null when the Run has none to give, undefined when it should have answered and didn't. */
+type RunPlanRead =
+    | Readonly<{ kind: 'read'; plan: PlanOutputV1 }>
+    | Readonly<{ kind: 'run_gone' | 'plan_gone' | 'unreadable' }>;
+
+/** The Run's answer distinguishes a missing Run, a missing plan and a failed read. */
 export async function readNewestRunPlan(
     sessionId: string, runId: string, options: Parameters<typeof sessionExecutionRunGet>[2],
-): Promise<PlanOutputV1 | null | undefined> {
+): Promise<RunPlanRead> {
     const result = await sessionExecutionRunGet(sessionId, { runId, includeStructured: true }, options);
-    if (!('run' in result)) return result.errorCode === 'execution_run_not_found' ? null : undefined;
-    if (!result.structuredMeta) return null;
+    if (!('run' in result)) return { kind: result.errorCode === 'execution_run_not_found' ? 'run_gone' : 'unreadable' };
+    if (!result.structuredMeta) return { kind: 'plan_gone' };
     const parsed = createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload);
-    return parsed.success && parsed.data.runRef.runId === runId ? parsed.data : undefined;
+    return parsed.success && parsed.data.runRef.runId === runId ? { kind: 'read', plan: parsed.data } : { kind: 'unreadable' };
 }
 
 const SHARED_TRANSCRIPT = Symbol();
@@ -94,8 +98,9 @@ export function useOfferedPlan(sessionId: string, serverId: string | null | unde
     React.useEffect(() => {
         if (native) return;
         const reading = new AbortController();
-        void readNewestRunPlan(sessionId, source.id, { serverId, signal: reading.signal }).then(plan => {
+        void readNewestRunPlan(sessionId, source.id, { serverId, signal: reading.signal }).then(result => {
             if (reading.signal.aborted) return;
+            const plan = result.kind === 'read' ? result.plan : undefined;
             setRun({ id: source.id, read: plan?.tasks?.length
                 ? { kind: 'read', source: { kind: 'plan_run', id: source.id }, plan: { text: plan.summary, tasks: plan.tasks, milestones: plan.milestones, version: plan.generatedAtMs } } : GONE });
         });

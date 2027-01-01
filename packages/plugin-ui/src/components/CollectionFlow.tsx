@@ -16,7 +16,7 @@ type MapOptions = Pick<HappierWorkMapViewProps<HappierWorkMapNode>,
 
 export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
   /** Declare placement by Collection item key. Groups disclose their children in place. */
-  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'loose' | 'parentNodeId' | 'group' | 'foot'>>;
+  nodeForItem?: (item: Item) => Partial<Pick<HappierWorkMapNode, 'column' | 'loose' | 'parentNodeId' | 'group' | 'foot' | 'insideHeight'>>;
   /** The edge of an item that needs the reader or failed; everything else keeps the ordinary one. */
   toneOf?: (item: Item) => HappierWorkStatusTone;
   /** The one item the view is about, those next to it, and those that step back meanwhile. */
@@ -29,6 +29,10 @@ export type CollectionFlowOptions<Item> = MapOptions & Readonly<{
   renderSubtitle?: (item: Item) => ReactNode;
   /** The line under a closed group that declares a `foot`, such as what in it needs the reader. */
   renderDetail?: (item: Item) => ReactNode;
+  /** At the end of a card that opens in place (it declares an `insideHeight`), such as how much it holds. */
+  renderEnd?: (item: Item) => ReactNode;
+  /** What such a card holds while it is open. */
+  renderInside?: (item: Item) => ReactNode;
 }>;
 
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -122,6 +126,8 @@ export function CollectionFlow<Item>(props: Readonly<{
     : (node: FlowNode<Item>) => ({ tone: toneOf?.(node.item), emphasis: emphasisOf?.(node.item), quiet: isQuiet?.(node.item), inset: isInset?.(node.item) }), [emphasisOf, isInset, isQuiet, toneOf]);
   const renderSubtitle = useCallback((node: FlowNode<Item>) => options?.renderSubtitle?.(node.item), [options?.renderSubtitle]);
   const renderDetail = useCallback((node: FlowNode<Item>) => options?.renderDetail?.(node.item), [options?.renderDetail]);
+  const renderEnd = useCallback((node: FlowNode<Item>) => options?.renderEnd?.(node.item), [options?.renderEnd]);
+  const renderInside = useCallback((node: FlowNode<Item>) => options?.renderInside?.(node.item), [options?.renderInside]);
 
   if (map.nodes.length === 0) return <>{props.empty}</>;
   return (
@@ -146,6 +152,8 @@ export function CollectionFlow<Item>(props: Readonly<{
       renderStatus={renderStatus}
       renderSubtitle={renderSubtitle}
       renderDetail={renderDetail}
+      renderEnd={renderEnd}
+      renderInside={renderInside}
       graphFit={options?.graphFit}
       edges={options?.edges}
       openGroupIds={options?.openGroupIds}

@@ -72,8 +72,9 @@ export async function readSourceRow(context: SourceTranscriptContext, sessionId:
 export function readCommittedSessionInputText(input: SourceTranscriptScope & Readonly<{ localId: string }>) {
     return withSourceTranscript(input, async context => {
         const row = await readSourceRow(context, input.sessionId, input.localId);
-        if (row?.message.pendingOwnsTranscript || row?.message.notDelivered) return undefined;
-        return row?.raw?.role === 'user' && row.raw.content.type === 'text' ? row.raw.content.text : undefined;
+        if (!row || row.message.pendingOwnsTranscript || row.message.notDelivered) return undefined;
+        if (row.raw?.role !== 'user' || row.raw.content.type !== 'text') throw new Error('Committed Session input text unavailable');
+        return row.raw.content.text;
     }, true);
 }
 

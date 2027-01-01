@@ -36,6 +36,7 @@ import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, r
 import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import type { PlanCardContent, PlanCardModel, PlanCardState } from '@/components/sessions/plans/planCardModel';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
+import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardContext';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -164,6 +165,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             createdAt: tool.permission?.requestCreatedAt ?? requestCreatedAt } : null, isRunning);
     const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && !approval.taskStartApproved && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId === source.sessionId && canApprovePermissions && activeRequest !== null && (!permissionStatus || permissionStatus === 'pending');
     const taskSave = approval?.taskSave ?? null;
+    const outsideEntry = useSharedSessionTaskItems(taskSave?.account?.scope, source.sessionId)?.outsideEntry;
     const stepAgents = usePlanStepAgentDraft({
         tasks: tasks ?? undefined, taskSave, serverId: source.serverId, editable: Boolean(canInteract),
         version: approval ? [approval.occurrence.id, occurrenceFacts.requestCreatedAt] : undefined, stepIdOf: nativeTaskStepId,
@@ -375,7 +377,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         text: plan,
         steps: stepAgents.decorate((tasks ?? []).map(task => ({
             id: nativeTaskStepId(task.id), title: task.title, detail: task.details, howTested: task.howTested ?? '',
-            blockedBy: task.blockedBy?.map(nativeTaskStepId),
+            blockedBy: task.blockedBy?.map(nativeTaskStepId), parts: task.parts,
         }))),
         checks: checks.map((check, index) => ({ id: `check-${index}`, name: check.name, measure: check.measure })),
         groups: [],
@@ -429,6 +431,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
             // Without a sentence of its own, the refusal is only a code.
             : notSentWords === readActionErrorCodeV1(attempt.error)
                 ? resolveActionExecutionErrorMessage(attempt.error, t('common.requestFailed'), { closedCodesOnly: true }) : notSentWords }
+        : approval?.offerGone ? { kind: 'changed' }
         : canInteract ? { kind: 'waiting' }
         : { kind: 'readOnly', reason: answersHere && isRunning && !canApprovePermissions ? disabledMessage : undefined };
     const hasDecision = Boolean(canInteract) && !isRequestingChanges;
@@ -437,7 +440,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         offerKey: approval?.offerKey, primaryAnswerRef, completion,
         folded: state.kind === 'started' || state.kind === 'closed',
         model: {
-            ...context, content, state, renderStepAgentPicker: stepAgents.renderPicker, primary: 'start', startHeld: approval?.startHeld, answersHeld,
+            ...context, outsideEntry, content, state, renderStepAgentPicker: stepAgents.renderPicker, primary: 'start', startHeld: approval?.startHeld, answersHeld,
             taskSaveNews: Boolean(taskSave && taskSave.state.kind !== 'unsaved'),
             onStart: hasDecision && (offered === null || offered.start) ? () => handleApprove() : undefined,
             onDecline: hasDecision && (offered === null || offered.decline) ? handleReject : undefined,
@@ -449,9 +452,9 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         },
         // Tasks that were never saved don't come from a plan that was replaced.
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
-            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={async () => {
-                await taskSave.saveAsNew(undefined, draftTasks);
-            }} /> : null,
+            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} onSaveAsNew={hasDecision ? async () => {
+                if (hasLivePlanRequest()) await taskSave.saveAsNew(undefined, draftTasks);
+            } : null} /> : null,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>

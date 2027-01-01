@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 /** Who will do a step, as the plan or the Session says it. Absent when nobody said. */
@@ -12,6 +13,7 @@ export type PlanCardStepWho =
 export type PlanCardStep = Readonly<{
     id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho;
     blockedBy?: readonly string[];
+    parts?: readonly string[];
 }>;
 export type PlanStepAgentPicker = (stepId: string, label: string, mark?: React.ReactNode) => React.ReactNode;
 export type PlanStepAgentChoice = (taskId: string, agent: PlanStepAgentV1) => void;
@@ -63,6 +65,8 @@ export type PlanCardModel = Readonly<{
     version?: number;
     lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
     content: PlanCardContent;
+    /** The outside tracker address already associated with this Session. */
+    outsideEntry?: TriageEntryRefV1;
     options: readonly PlanCardOption[];
     renderStepAgentPicker?: PlanStepAgentPicker;
     state: PlanCardState;

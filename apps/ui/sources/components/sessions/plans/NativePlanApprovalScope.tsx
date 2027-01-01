@@ -94,7 +94,7 @@ function NativePlanApprovalProvider({ request, input, answersWithCard, children 
             ?? request.revisesPlanRequestId ?? captured?.revisesPlanRequestId,
     };
     const plan = React.useMemo(() => readExitPlanInput(input), [input]);
-    const approval = useExitPlanApproval(occurrence, plan, matching, request, completion);
+    const approval = useExitPlanApproval(occurrence, plan, matching, request, completion, captured !== null);
     const couldBeReplaced = source.actions !== null && (approval.state.status === 'overtaken'
         || (!matching && occurrence.createdAt != null && approval.state.status === 'waiting' && !approval.taskStartApproved
             && (request.status === 'pending' || request.status === 'canceled')

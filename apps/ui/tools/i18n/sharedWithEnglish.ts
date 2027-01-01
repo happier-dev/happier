@@ -42,7 +42,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'executable', 'experiment', 'experimental', 'experiments', 'extensions', 'fatal', 'format', 'general', 'halo', 'important', 'incompatible',
         'internet', 'launchpad', 'local', 'logo', 'loopback', 'major', 'manual', 'material', 'min', 'mode', 'model',
         'models', 'modes', 'moment', 'moments', 'mosaic', 'mtok', 'no', 'nodes', 'nominal', 'normal', 'notes',
-        'openai', 'original', 'paper', 'participant', 'participants', 'per', 'personal', 'picture', 'pid', 'plans',
+        'openai', 'original', 'paper', 'participant', 'participants', 'part', 'parts', 'per', 'personal', 'picture', 'pid', 'plans',
         'port', 'ports', 'present', 'prompt', 'prompts', 'protocol', 'pts', 'pull', 'push', 'radar', 'rebase',
         'recent', 'recents', 'rectangle', 'request', 'robot', 'sandbox', 'script', 'scripts', 'secret', 'secrets',
         'selector', 'sessions', 'simple', 'stashes', 'store', 'subagent', 'subagents', 'terminal', 'terminals', 'text',

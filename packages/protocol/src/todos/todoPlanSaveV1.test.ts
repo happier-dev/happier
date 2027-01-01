@@ -7,7 +7,7 @@ import { planTodoRemovalV1 } from './todoRemovalV1.js';
 import { savedWorkRunNameV1 } from './todoPlanSaveV1.js';
 import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
-type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
+type PlanTask = { id: string; title: string; details?: string; howTested?: string; parts?: string[]; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
 const workSource = { kind: 'session_work', id: 'oldest-part' };
 const working = { sessionId: 'worker', runId: 'working-run' };
 const returned = { sessionId: 'finished-worker', runId: 'returned-run' };
@@ -139,6 +139,72 @@ describe('Saving a plan about an outside issue', () => {
     const result = await home.saved(revised, { revision: await review(home, revised) });
     expect(result.tasks.slice(0, 2)).toEqual(original.tasks);
     expect(new Set(result.tasks.map(part => part.taskId)).size).toBe(3);
+  });
+
+  it('appends step parts to a newly adopted issue Task without replacing its notes', async () => {
+    const home = planHome({ ownKey: new Set() });
+    seed(home, 'loose');
+    const row = home.rows.get('todo.loose')!;
+    home.rows.set(row.key, { ...row, value: { ...home.todo('loose'), notes: 'Keep my notes' } });
+    const check = { id: 'check', title: 'Check' };
+    const tasks = [{ ...first, parts: ['Trace requests', 'Audit failures'] }, check];
+    const expected = 'Keep my notes\n\n- Trace requests\n- Audit failures';
+
+    const saved = await home.saved(tasks);
+    expect(saved.tasks[0]?.taskId).toBe('loose');
+    expect(home.todo('loose').notes).toBe(expected);
+    expect(await home.saved(tasks)).toEqual(saved);
+
+    const revised = [{ ...tasks[0]!, title: 'Fix and document' }, check];
+    const after = await home.saved(revised, { revision: await review(home, revised) });
+    expect(after.tasks[0]?.taskId).toBe('loose');
+    expect(home.todo('loose').notes).toBe(expected);
+  });
+
+  it('repair B keeps one list when a copy takes in the same Task after its job was deleted', async () => {
+    const home = planHome({ ownKey: new Set() });
+    seed(home, 'loose');
+    const row = home.rows.get('todo.loose')!;
+    home.rows.set(row.key, { ...row, value: { ...home.todo('loose'), notes: 'Keep my notes' } });
+    const tasks = [{ ...first, parts: ['Trace requests', 'Audit failures'] }, { id: 'check', title: 'Check' }];
+    const original = await home.saved(tasks);
+    const jobId = original.jobTaskId!;
+    expect(original.tasks[0]?.taskId).toBe('loose');
+
+    const inventory = [jobId, ...original.tasks.map(({ taskId }) => taskId)].map(id => ({
+      todo: home.todo(id), version: home.rows.get(`todo.${id}`)!.version,
+    }));
+    const { changes } = await planTodoRemovalV1(scope.accountId, inventory, inventory[0]!, []);
+    expect(await home.port.mutate([
+      ...changes.map(({ todo, version }) => ({ key: `todo.${todo.id}`, version, value: todo })),
+      { key: `todo.${jobId}`, version: inventory[0]!.version, value: null },
+    ])).toMatchObject({ success: true });
+    expect(home.todo('loose')).not.toHaveProperty('parentId');
+
+    const copy = await home.saved(tasks, { copy: true });
+    expect(copy.jobTaskId).not.toBe(jobId);
+    expect(copy.tasks[0]?.taskId).toBe('loose');
+    expect(home.todo('loose').notes).toBe('Keep my notes\n\n- Trace requests\n- Audit failures');
+  });
+
+  it('repair C keeps the words a person edited after moving a Task out of its job across plan revisions', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const check = { id: 'check', title: 'Check' };
+    const original = await home.saved([{ ...first, parts: ['Trace requests'] }, check]);
+    const taskId = original.tasks[0]!.taskId;
+    expect(home.todo(taskId).parentId).toBe(original.jobTaskId);
+
+    const row = home.rows.get(`todo.${taskId}`)!;
+    const words = { title: 'My title', notes: 'My notes', howTested: 'My test' };
+    const edited = updateTodoItemV1(home.todo(taskId), { parentId: null, ...words }, 100);
+    expect(await home.port.mutate([{ ...row, value: edited }])).toMatchObject({ success: true });
+
+    for (const part of ['Audit failures', 'Review the results']) {
+      const proposed = [{ ...first, parts: [part] }, check];
+      const result = await home.saved(proposed, { revision: await review(home, proposed) });
+      expect(result.tasks[0]?.taskId).toBe(taskId);
+      expect(home.todo(taskId)).toMatchObject(words);
+    }
   });
 
   it('keeps the Agent a Task already has when a plan takes it in, and offers the plan\'s to the others', async () => {
@@ -821,6 +887,44 @@ describe('Saving a proposed plan', () => {
     expect(await home.save(plan('a', change))).toEqual(refusal);
     expect(await home.check(plan('a', change))).toEqual(refusal);
     expect(home.writes).toHaveLength(1);
+  });
+
+  it('writes step parts once in Task descriptions across saves, copies and revisions', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const [build, review, verify] = plan('a');
+    const authored = [
+      { ...build!, parts: ['Update the schema', 'Check the writer'] },
+      { ...review!, parts: ['Read the draft'] },
+      { ...verify!, details: 'Keep these notes' },
+    ];
+    const expected = ['Write the change\n\n- Update the schema\n- Check the writer', '- Read the draft', 'Keep these notes'];
+    const notes = (saved: Awaited<ReturnType<typeof home.saved>>) => saved.tasks.map(({ taskId }) => home.todo(taskId).notes);
+
+    const original = await home.saved(authored);
+    expect(notes(original)).toEqual(expected);
+    expect(await home.saved(authored)).toEqual(original);
+    expect(notes(original)).toEqual(expected);
+
+    const copy = await home.saved(authored, { copy: true });
+    expect(copy.jobTaskId).not.toBe(original.jobTaskId);
+    expect(notes(copy)).toEqual(expected);
+    expect(await home.saved(authored, { copy: true })).toEqual(copy);
+
+    const changed = [{ ...authored[0]!, parts: ['Check the reader'] }, authored[1]!, authored[2]!];
+    const nextNotes = ['Write the change\n\n- Check the reader', ...expected.slice(1)];
+    const preview = await home.check(changed, { compare: true });
+    if (preview.status !== 'refused' || preview.reason !== 'task_plan_changed' || !preview.comparison) throw new Error(JSON.stringify(preview));
+    const revision = { review: preview.comparison.review, remove: preview.comparison.removable };
+    const revised = await home.saved(changed, { revision });
+    expect(revised.jobTaskId).toBe(original.jobTaskId);
+    expect(notes(revised)).toEqual(nextNotes);
+    expect(await home.saved(changed, { revision })).toEqual(revised);
+    expect(notes(revised)).toEqual(nextNotes);
+
+    const revisedCopy = await home.saved(changed, { copy: true });
+    expect(revisedCopy.jobTaskId).not.toBe(copy.jobTaskId);
+    expect(notes(revisedCopy)).toEqual(nextNotes);
+    expect(notes(copy)).toEqual(expected);
   });
 
   it('saves and copies Task checks, then keeps a hand-edited check out of plan removals', async () => {

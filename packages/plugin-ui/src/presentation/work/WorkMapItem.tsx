@@ -75,7 +75,9 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
   graph?: Readonly<{
     height: number;
-    /** Kept free at the card's end for the line the graph draws there. */
+    /** At the end of the name's row. */
+    end?: ReactNode;
+    /** Kept free at the card's end for what the graph draws there. */
     footHeight?: number;
     /** How many lines of the name the card has room for. */
     labelLines?: number;
@@ -246,6 +248,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       {stackStatus || statusOnSecondLine ? null : appearance === 'card'
         ? <View style={styles.trailingStatus} onLayout={graph === undefined ? onTrailingStatusLayout : undefined}>{props.status}</View>
         : props.status}
+      {graph?.end}
     </>
   );
   // A read-only map, or a card whose title is being edited, is not a control: it carries no button semantics.

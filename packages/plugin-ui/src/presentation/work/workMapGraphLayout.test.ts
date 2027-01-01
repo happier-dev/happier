@@ -200,6 +200,23 @@ describe('layoutFittedWorkMapGraph', () => {
     expect(down.height).toBe(cardOf(down, 'd').y + cardOf(down, 'd').height);
   });
 
+  it.each([674, 326])('opens what a card holds under its name, moves only the cards below it and keeps the lines at the names (%s wide)', width => {
+    const closed = layoutFittedWorkMapGraph(nodes.map(node => node.nodeId === 'pictures' ? { ...node, insideHeight: 0 } : node), edges, width);
+    const open = layoutFittedWorkMapGraph(nodes.map(node => node.nodeId === 'pictures' ? { ...node, insideHeight: 116 } : node), edges, width);
+    const moved = (id: string) => cardOf(open, id).y - cardOf(closed, id).y;
+    expect(cardOf(open, 'pictures').height).toBe(cardOf(closed, 'pictures').height + 116);
+    expect(['offer', 'page', 'pictures'].map(moved)).toEqual([0, 0, 0]);
+    expect(moved(width === 674 ? 'article' : 'check')).toBe(116);
+    expect(open.height).toBe(Math.max(...open.cards.map(({ y, height }) => y + height)));
+    expect(Math.max(...open.cards.map(card => card.x + card.width))).toBeLessThanOrEqual(width);
+    if (width === 674) {
+      expect(cardOf(open, 'pictures').width).toBeGreaterThan(cardOf(open, 'offer').width);
+      expect(cardOf(open, 'offer').width).toBeGreaterThanOrEqual(128);
+    }
+    const end = (graph: typeof open) => Number(/(\S+)(?:H\S+)?$/.exec(graph.lines.find(({ to }) => to === 'pictures')!.path.replace(/H\S+$/, '').split('V').at(-1)!)![1]);
+    expect(end(open)).toBe(end(closed));
+  });
+
   it('leads a line that skips a column past the card between, not behind it', () => {
     const graph = layoutFittedWorkMapGraph(['a', 'b', 'c'].map((nodeId, column) => ({ nodeId, label: nodeId, column })),
       [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'b', to: 'c' }], 674);

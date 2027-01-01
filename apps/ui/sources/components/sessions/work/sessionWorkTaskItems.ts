@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { buildTriageEntryRouteSegmentV1, isInternalTaskReferenceV1, readTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -34,6 +34,7 @@ export type PresentedSessionTaskItems = Readonly<{
     scope: ServerAccountScope;
     items: BoardTaskItems;
     links: readonly SessionTaskLink[];
+    outsideEntry?: TriageEntryRefV1;
 }>;
 
 export const PresentedSessionTaskItemsContext = React.createContext<PresentedSessionTaskItems | null>(null);
@@ -66,9 +67,31 @@ export function usePresentedSessionTaskItems(
         : EMPTY_REFS, [presented, reportIds, serverId, sessionId]);
     const items = useBoardTaskItems(serverId, EMPTY_REFS, sessions, inAppScope && sessions.length > 0, includeNativeTaskFacts);
     return React.useMemo(() => scope && sessionId && enabled
-        ? { sessionId, scope, items, links: projectSessionTaskLinks(items, sessionId, scope.serverId) }
+        ? { sessionId, scope, items, links: projectSessionTaskLinks(items, sessionId, scope.serverId),
+            outsideEntry: projectSessionOutsideEntry(items, sessionId, scope.serverId) }
         : null,
         [enabled, items, scope, sessionId]);
+}
+
+/** The outside address already linked to this Session or carried by one of its Tasks. */
+export function projectSessionOutsideEntry(items: BoardTaskItems, sessionId: string, serverId: string): TriageEntryRefV1 | undefined {
+    let found: TriageEntryRefV1 | undefined;
+    let address: string | undefined;
+    for (const ref of items.linkedRefs) {
+        if (ref.kind !== 'task' || ref.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+            || !areServerProfileIdentifiersEquivalent(ref.qualifiedId.serverId, serverId)) continue;
+        const item = items.items.get(buildWorkBoardItemKeyV1(ref));
+        if (!item?.linkedSessions.some(link => link.sessionId === sessionId
+            && areServerProfileIdentifiersEquivalent(link.serverId, serverId))) continue;
+        const sourceId = item.source ? ref.qualifiedId.id : item.task?.sourceItemId;
+        const entry = sourceId ? readTriageEntryRouteSegmentV1(sourceId) : null;
+        if (!entry || isInternalTaskReferenceV1(entry)) continue;
+        const entryAddress = buildTriageEntryRouteSegmentV1(entry);
+        if (address !== undefined && address !== entryAddress) return undefined;
+        found = entry;
+        address = entryAddress;
+    }
+    return found;
 }
 
 export function readWorkItemTaskHref(pluginId: string, page: NonNullable<PluginWorkItemV1['page']>): string {

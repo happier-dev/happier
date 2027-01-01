@@ -158,6 +158,10 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   renderSubtitle?: (node: TNode) => ReactNode;
   /** The producer's grammar for this node; omitted means a card with its children down a rail. */
   presentNode?: (node: TNode) => HappierWorkMapNodePresentation;
+  /** In a graph drawn whole: what stands at the end of a card that declares an `insideHeight`, such as how much it holds. */
+  renderEnd?: (node: TNode) => ReactNode;
+  /** In a graph drawn whole: what an open card holds under its name, as tall as its `insideHeight`. */
+  renderInside?: (node: TNode) => ReactNode;
   /** Content a node owns below its row and above its children. */
   renderDetail?: (node: TNode) => ReactNode;
   /**

@@ -63,6 +63,7 @@ export type ExitPlanApproval = Readonly<{
     offerKey: string;
     occurrence: NativePlanRequest;
     activeRequest: SessionPendingRequest | null;
+    offerGone: boolean;
     completion: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decisionActor'> | null;
 }>;
 
@@ -100,6 +101,7 @@ export function useExitPlanApproval(
     activeRequest: SessionPendingRequest | null,
     presentedAnswer: Partial<Pick<NonNullable<ToolCall['permission']>, 'status' | 'decisionActor'>>,
     storedAnswer: NonNullable<AgentState['completedRequests']>[string] | null,
+    previouslyPending: boolean,
 ): ExitPlanApproval {
     const source = useSessionTranscriptSource();
     const presented = useLayoutPresentationActive();
@@ -123,7 +125,14 @@ export function useExitPlanApproval(
     const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence,
         completion ? { status: completion.status, occurrence: settledOccurrence } : null);
     const { start, state } = usePlanStart(offerKey);
+    const offerGone = previouslyPending && activeRequest === null && completion === null && state.status === 'waiting';
+    const pending = React.useRef(activeRequest);
+    React.useLayoutEffect(() => {
+        pending.current = activeRequest;
+        return () => { pending.current = null; };
+    }, [activeRequest]);
     const answer = (send: SendAnswer, approving: boolean, pressedTasks?: readonly PlanOutputTaskV1[]) => start(async () => {
+        if (activeRequest === null || pending.current !== activeRequest) return 'not_released';
         const prepared = approving && tasks ? await taskSave.prepareStart(undefined, pressedTasks) : null;
         if (approving && tasks && !prepared) return 'not_released';
         let outcome: Awaited<ReturnType<SendAnswer>>;
@@ -154,6 +163,7 @@ export function useExitPlanApproval(
         offerKey,
         occurrence: request,
         activeRequest,
+        offerGone,
         completion,
     };
 }

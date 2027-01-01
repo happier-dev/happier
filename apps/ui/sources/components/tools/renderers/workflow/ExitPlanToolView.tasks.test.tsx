@@ -595,7 +595,8 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
     const deliveries = () => homes.requests.filter(entry => entry.method === 'POST' && entry.path === pendingPath);
     const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
         && entry.path.includes('/messages/by-local-id/'));
-    return { screen, mount, mountOffer, replies, credentials, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
+    const removeOffer = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } });
+    return { screen, mount, mountOffer, replies, credentials, removeOffer, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
         takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
@@ -611,6 +612,19 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
 }
 
 const taskWrites = () => homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
+
+it('closes Start and Save and keeps the words after the active native offer disappears', async () => {
+    const { screen, removeOffer, respondToPermission } = await renderPlan({ graph: tasks });
+    expect(screen.findByTestId('plan-card-start')).toBeTruthy();
+    await act(async () => { removeOffer(); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.changed');
+    expect(screen.getTextContent()).toContain('Prepare the project');
+    expect(screen.getTextContent()).toContain('Verify the result');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    expect(screen.findByTestId('plan-card-save')).toBeNull();
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(taskWrites()).toEqual([]);
+});
 
 it.each([false, true])('writes linked plan Tasks before answering the open plan (offered: %s)', async offered => {
     const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks, offered });
