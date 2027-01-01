@@ -553,6 +553,24 @@ describe('opened habit History result', () => {
         await act(async () => show('cancelled', 5));
         expect(beneath()).toBe(false);
     });
+    it.each([
+        { platform: 'a phone', rowWidth: 358, statusWidth: 155, beneath: true },
+        { platform: 'a wide page', rowWidth: 720, statusWidth: 155, beneath: false },
+    ])('never cuts a longer outcome beside the name on $platform', async ({ rowWidth, statusWidth, beneath }) => {
+        const { home } = await initializeRun();
+        const screen = await renderScreen(<ListPresentationProvider value="page"><WorkflowRunItemBody kind="workflow_run" runId="habit-run"
+            serverId={home.id} inTriggerHistory /></ListPresentationProvider>);
+        const status = () => screen.findHostByTestId('workflow-run-row:habit-run:status')!;
+        const rowHost = screen.findHostByTestId('workflow-run-sheet:habit-run')!.findAll(host => typeof host.type === 'string'
+            && typeof host.props.onLayout === 'function' && host !== status() && !status().findAll(inner => inner === host).length).at(0)!;
+        // What a browser lays out: the words' own width, held to the slot's share of the row inside its padding.
+        const laidOut = () => Math.min(statusWidth, (rowWidth - 32) * Number.parseFloat(String(flattenTestStyle(status().props.style).maxWidth)) / 100);
+        for (const [host, width] of [[rowHost, rowWidth], [status(), laidOut()]] as const) {
+            await act(async () => { invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { width, height: 20 } } }); });
+        }
+        expect(laidOut()).toBe(statusWidth);
+        expect(flattenTestStyle(status().props.style).alignSelf === 'flex-start').toBe(beneath);
+    });
     it('keeps each destination writer beside aggregate progress with the Run status alone', async () => {
         const { home, serve } = await initializeRun();
         const summary: WorkflowRunSummaryV1 = { ...createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'running', revision: 4 }),

@@ -141,6 +141,7 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
+import { RequesterDisclosureExplanation, RequesterDisclosureFoot } from '@/components/machines/managed/RequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -225,6 +226,8 @@ const styles = StyleSheet.create((theme) => ({
   hiddenFields: { display: 'none' },
   /** A segmented choice is as wide as its words, starting at the field edge. */
   choice: { flexDirection: 'row' },
+  /** The window's fixed foot: on whose computer it runs, above the actions. */
+  windowFoot: { gap: theme.space.s12 },
   reuse: { paddingTop: theme.space.s16, paddingBottom: theme.space.s8 },
   secondary: {
     ...Typography.variant('meta'),
@@ -1539,14 +1542,19 @@ export function WorkflowRunComposer(
   React.useEffect(() => {
     if (!reviewWindow || !reviewQuestion) return;
     reviewWindow.setChrome({ kind: 'card', header: 'question', title: reviewQuestion.title, subtitle: reviewQuestion.subtitle,
-      footer: <ModalCardFooterActions phoneCancel note={null} cancel={{ onPress: reviewWindow.onClose }} lead={windowStatus === null && onlyYou ? <OnlyYou text={t('repeatResult.reuse.onlyYouGet')} /> : undefined}
+      footer: <View style={styles.windowFoot}>
+        {/* One press starts it there, so this stays in view with the button, however long the review is. On a phone it
+            takes the line of "Only you get it", which the question's subtitle says too. */}
+        {shownRequesterDisclosure ? <RequesterDisclosureFoot model={shownRequesterDisclosure} testID={`${prefix}-runs-on`} /> : null}
+        <ModalCardFooterActions phoneCancel note={null} cancel={{ onPress: reviewWindow.onClose }} lead={windowStatus === null && onlyYou && !(phone && shownRequesterDisclosure) ? <OnlyYou text={t('repeatResult.reuse.onlyYouGet')} /> : undefined}
         status={windowStatus} statusTestID={`${prefix}-reason-text`} {...(windowStatusTone ? { statusTone: windowStatusTone } : {})}>
         {canChooseOwnMachine ? <RoundButton testID={`${prefix}-choose-own-machine`} title={t('workflows.start.chooseOwnMachine')} accessibilityHint={windowHint}
           onPress={() => setMachinePickerRequest(request => request + 1)} />
           : <RoundButton testID={`${prefix}-run`} title={windowPrimary} accessibilityLabel={windowPrimary} shortcutCommandId="workflow.run"
             disabled={windowPrimaryDisabled} loading={windowPrimaryLoading} accessibilityHint={windowHint} onPress={() => submitRef.current()} />}
-      </ModalCardFooterActions> });
-  }, [canChooseOwnMachine, onlyYou, prefix, reviewQuestion, reviewWindow, windowHint, windowPrimary, windowPrimaryDisabled, windowPrimaryLoading, windowStatus, windowStatusTone]);
+        </ModalCardFooterActions>
+      </View> });
+  }, [canChooseOwnMachine, onlyYou, phone, prefix, reviewQuestion, reviewWindow, shownRequesterDisclosure, windowHint, windowPrimary, windowPrimaryDisabled, windowPrimaryLoading, windowStatus, windowStatusTone]);
   const reuseChoiceDisabled = props.pending === true || retained !== null || props.pendingApproval != null;
   const workflowSource = props.sourceArtifactId ? 'artifact' : parseWorkflowDefinitionRefV1(props.optionsConsumer?.workflow)?.kind;
   return (
@@ -1658,7 +1666,10 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        <WorkflowRequesterDisclosureView model={shownRequesterDisclosure && { ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />
+        {reviewWindow !== undefined ? shownRequesterDisclosure ? <View style={columnStyle}><View style={columnInnerStyle}>
+          <RequesterDisclosureExplanation model={{ ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />
+        </View></View> : null
+          : <WorkflowRequesterDisclosureView model={shownRequesterDisclosure && { ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View

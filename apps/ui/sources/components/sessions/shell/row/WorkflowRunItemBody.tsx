@@ -370,6 +370,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
         <View style={depth > 0 ? styles.guide : null}>
             <CollectionRowContent density={rowDensity} touchCompact={readablePhone} sidebar={!pageRow} textScale={fontScale}
                 selected={props.selected} hovered={hovered} style={bareSectionRow ? styles.bareSectionRow : undefined}
+                // A page row decides by its status's own width. At the slot's small share a cut "Completed with…" would
+                // measure as if it fitted, and stay beside the name.
+                trailingHoldsCount={pageRow && !oneLine}
                 trailingBeneath={statusBeneath} wraps={narrowRow} onLayout={pageRow && !oneLine ? onRowLayout : undefined}
                 leading={reportsDisclosure}
                 identity={identity}

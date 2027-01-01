@@ -337,6 +337,54 @@ describe('workflow composer admission', () => {
         }
     });
 
+    it.each([
+        { on: 'a shared computer with Full access', owner: 'machine-owner', accessClass: 'full' as const },
+        { on: 'a shared computer with Restricted access', owner: 'machine-owner', accessClass: 'restricted' as const },
+        { on: 'my own computer', owner: 'account-a', accessClass: undefined },
+    ])('keeps whose computer it is and where the sign-in goes beside the fixed button of Run again, said once, on $on', async ({ owner, accessClass }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ ...(accessClass ? { accessClass } : {}), access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: owner, displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+            ...(accessClass ? { effectiveAccessClass: accessClass } : {}),
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        const reuseReview: NonNullable<React.ComponentProps<typeof WorkflowRunComposer>['reuseReview']> = {
+            choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true, acceptedInputs: {},
+            acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] }, changedSessionIds: () => [],
+            effects: [], runId: 'ada793c2-d4ee-4ee9-8938-d4619c526ee0', ranAt: null, artifactReplacements: {}, onReplaceArtifacts: () => {},
+            replacementsRefusal: null, fileInputNames: () => [], omittedBlocks: [], privateStart: { kind: 'unavailable', reason: 'invalid_definition' },
+        };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        function Window() {
+            const [foot, setFoot] = React.useState<React.ReactNode>(null);
+            // As in the modal, drawing the foot doesn't render the review again.
+            const review = React.useMemo(() => <WorkflowRunComposer reuseReview={reuseReview}
+                reviewWindow={{ onClose: () => {}, setChrome: chrome => setFoot((chrome as { footer: React.ReactNode }).footer) }}
+                workflowName="Shop report" machineId={machine.id} serverId={appliedHome.serverId} definition={definition}
+                inputs={definition.inputs} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />, []);
+            return <>
+                {review}
+                <View testID="fixed-foot">{foot}</View>
+            </>;
+        }
+        const screen = await renderScreen(<Window />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        const foot = screen.getTextContent(screen.findByTestId('fixed-foot')!);
+        const count = (text: string) => screen.getTextContent().split(text).length - 1;
+        if (!accessClass) {
+            expect(screen.getTextContent()).not.toContain('machineRequester.');
+            return;
+        }
+        const said = [t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local', nameOnly: false }),
+            accessClass === 'full' ? t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run', storedOnly: true })
+                : t('machineRequester.scopedRunSignIn', { machine: 'tester.local' })];
+        for (const text of said) { expect(foot).toContain(text); expect(count(text)).toBe(1); }
+        const explained = [t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }),
+            ...(accessClass === 'full' ? [t('machineRequester.signInUse', { machine: 'tester.local' })] : []), t('machineRequester.howShared')];
+        for (const text of explained) { expect(foot).not.toContain(text); expect(count(text)).toBe(1); }
+    });
+
     it.each(['saved', 'unsaved'].flatMap(source =>
         (['plain', 'e2ee'] as const).flatMap(mode =>
             (['restricted', 'full'] as const).map(accessClass => ({ source, mode, accessClass }))),

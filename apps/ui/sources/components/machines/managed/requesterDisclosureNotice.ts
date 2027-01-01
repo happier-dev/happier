@@ -57,8 +57,27 @@ function formatRequesterMachineCopy(owner: string | null, machine: string, nameO
 export function formatRequesterDisclosureCopy(
   model: RequesterDisclosureModel,
 ): Readonly<{ title: string; description: string }> {
+  const { title, signIn, codeSteps, visibility, purposes } = readRequesterDisclosureCopy(model, false);
+  return { title, description: `${codeSteps}${[signIn, visibility].filter(Boolean).join(' ')}${purposes}` };
+}
+
+/**
+ * The same facts in two places, each said once: whose Machine and how the sign-in lands there (`title`, `signIn`) stay
+ * beside a fixed primary, and what follows from it (`explanation`) scrolls with the rest.
+ */
+export function formatSplitRequesterDisclosureCopy(
+  model: RequesterDisclosureModel,
+): Readonly<{ title: string; signIn: string; explanation: string }> {
+  const { title, signIn, codeSteps, visibility, purposes } = readRequesterDisclosureCopy(model, true);
+  const use = model.signIn === 'full' ? ` ${t('machineRequester.signInUse', { machine: model.machine })}` : '';
+  return { title, signIn, explanation: `${codeSteps}${visibility}${use}${purposes}` };
+}
+
+function readRequesterDisclosureCopy(model: RequesterDisclosureModel, storedOnly: boolean) {
   const title = formatRequesterRunsOn(model.owner, model.machine);
-  if (model.signIn === 'none') return { title, description: t('errors.restrictedMachineOperationUnsupported') };
+  if (model.signIn === 'none') {
+    return { title, signIn: t('errors.restrictedMachineOperationUnsupported'), codeSteps: '', visibility: '', purposes: '' };
+  }
   const signIn =
     model.signIn === 'scoped'
       ? t(model.retention === 'run' ? 'machineRequester.scopedRunSignIn' : 'machineRequester.scopedSignIn', {
@@ -68,6 +87,7 @@ export function formatRequesterDisclosureCopy(
       : t('machineRequester.fullSignIn', {
           machine: model.machine,
           ...(model.retention ? { retention: model.retention } : {}),
+          ...(storedOnly ? { storedOnly } : {}),
         });
   const visibility = model.owner
     ? t('machineRequester.osVisibility', { owner: model.owner, machine: model.machine })
@@ -79,10 +99,7 @@ export function formatRequesterDisclosureCopy(
   const codeSteps = model.signIn === 'scoped' && model.retention === 'run' && model.codeStepsWithTools?.length
     ? `${t('workflows.start.codeStepTools', { steps: joinList(model.codeStepsWithTools), count: model.codeStepsWithTools.length })}\n`
     : '';
-  return {
-    title,
-    description: `${codeSteps}${signIn} ${visibility}${purposes}`,
-  };
+  return { title, signIn, codeSteps, visibility, purposes };
 }
 
 const requesterMachineNoticeId = (key: RequesterMachineKey) => `machine-requester-use:${key.serverIdentityId}:${key.machineId}`;
