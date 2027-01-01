@@ -17,6 +17,7 @@ import { OfficeFileActivity } from '@/components/workspaces/files/file/OfficeFil
 import { resolveFilePageEditControl } from '@/components/workspaces/files/file/filePageModel';
 import { FileCodeSkeleton, FilePartialFooter, FileReadingLine, FileTooLargeState, formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
 import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
+import { useFloatingChromeClearance, usePageBodyBottomCover, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
 import { resolveFilePageMediaFacts, type FilePageMediaInfo } from '@/components/workspaces/files/file/filePageMediaFacts';
 import type { FileDisplayMode } from '@/components/workspaces/files/file/filePageModel';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
@@ -1717,6 +1718,12 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const toolbarSeat = phonePage && !isEditorSelected && !(displayMode === 'diff' && changesReview.controller.strip.total > 0);
     // After a phone Ask is sent, the working capsule holds the bottom edge until the turn settles.
     const askCapsuleHoldsBottom = usePhoneAskSheet()?.phase === 'working';
+    // A phone's body runs under what floats over the page, and ends clear of it: the toolbar keeps its room while another
+    // bar stands in for it, so the text holds still. In Edit and while reviewing, a bar in flow ends the body instead.
+    const chromeClearance = useFloatingChromeClearance();
+    const onToolbarSeatLayout = useReportPageBottomBar(toolbarSeat && isActive, chromeClearance, 'floating');
+    const bodyCover = usePageBodyBottomCover(!toolbarSeat);
+    const bodyBottomInset = phonePage ? Math.max(bodyCover, codeIntelligence.phoneSheetInset) : 0;
     const phoneToolbar = toolbarSeat && !findHoldsBottom && selectionBarPath !== filePath && !askCapsuleHoldsBottom;
     const pdfZoom = fileView.pdfZoom ?? 'fit-width';
     const pdfPosition = fileView.pdfPosition ?? null;
@@ -1739,8 +1746,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         [pageFindAvailable, findRuntime, findSurfaceId],
     );
     const editorAccessoryWithLanguage = React.useMemo(
-        () => editorAccessory ? { ...editorAccessory, onFind: pageFind?.onOpen, languageIntelligence: codeIntelligence.controller } : null,
-        [editorAccessory, pageFind, codeIntelligence.controller],
+        () => editorAccessory ? { ...editorAccessory, onFind: pageFind?.onOpen, languageIntelligence: codeIntelligence.controller, status: codeIntelligence.aiFooter } : null,
+        [editorAccessory, pageFind, codeIntelligence.controller, codeIntelligence.aiFooter],
     );
 
     const previewTooLarge = error === t('files.fileTooLargeToPreview');
@@ -1846,6 +1853,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // Text with no language says so, so an unhighlighted body reads as a fact rather than a fault (lab FV2t).
     const plainTextFact = (language === null || language === 'text') && typeof fileContent?.content === 'string' && !isBinaryFile && !mediaFacts
         ? [t('files.pane.page.plainText')] : [];
+    // A part of a file ends with its own line in flow: that line stands clear of the page's bars, and the text above it needs no room.
+    const partialFooter = partial !== null && displayMode !== 'diff';
+    const textBottomInset = partialFooter && phoneToolbar ? 0 : bodyBottomInset;
     const summaryFacts = partial
         ? [t('files.pane.page.partialFact', { slice: formatFilePageBytes(partial.length), size: formatFilePageBytes(partial.totalBytes) }), ...plainTextFact]
         : tooLarge && !fileContent ? [formatFilePageBytes(tooLarge.sizeBytes)]
@@ -1928,7 +1938,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         liveMoment={displayMode === 'file' ? liveMoment : null}
                         agentPresence={agentPresence}
                         intelligence={displayMode === 'file' || displayMode === 'diff' ? codeIntelligence.viewBinding : null}
-                        codeBottomInset={codeIntelligence.phoneSheetInset}
+                        bottomInset={textBottomInset}
                         theme={theme}
                         displayMode={displayMode}
                         sessionId={sessionId}
@@ -2193,11 +2203,12 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         onImageInfo={onImageInfo}
                         onMediaInfo={onMediaInfo}
                         stageRef={viewerStageRef}
+                        bottomInset={bodyBottomInset}
                         {...(fileViewer.kind === 'pdf' ? { pdf: pdfControl } : {})}
                         testID="file-viewer-body"
                     />
                 ) : displayMode === 'diff' && scope ? (
-                    <FileChangesSection review={changesReview} scope={scope} filePath={filePath}
+                    <FileChangesSection review={changesReview} scope={scope} filePath={filePath} bottomInset={bodyBottomInset}
                         keyboardActive={isActive} area={diffMode} signature={snapshotSignature} previousPath={fileEntry?.previousPath} liveChangeKind={fileEntry?.kind ?? null}
                         ask={{ scopeId: props.scopeId, sessionId: sessionId || null, active: isActive, rootRef: changesBodyRef, lineRange: lineRangeAsk,
                             onCommentRange: reviewCommentsEnabled ? onCommentSelectedRange : undefined,
@@ -2206,7 +2217,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     </FileChangesSection>
                 ) : readBody}
 
-                {displayMode === 'file' && isEditorSelected ? codeIntelligence.aiFooter : null}
+                {/* With a key row, the status line rides in that foot. */}
+                {displayMode === 'file' && isEditorSelected && !editorAccessory ? codeIntelligence.aiFooter : null}
                 {displayMode === 'file' && isEditorSelected && editorState.comparison ? (
                     // Compare covers the editor without unmounting it, so the engine keeps its buffer, caret and undo.
                     <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: theme.colors.surface.base }}>
@@ -2231,9 +2243,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                 {/* Rename / quick-fix review takes this body region like Changes do (P7 U7). */}
                 {codeIntelligence.editSetLayer}
             </View>
-            {partial && displayMode !== 'diff' ? (
+            {partial && partialFooter ? (
                 <FilePartialFooter slice={partial.slice} sliceBytes={partial.length} totalBytes={partial.totalBytes}
-                    onDownload={share.download} />
+                    bottomInset={bodyBottomInset} onDownload={share.download} />
             ) : null}
             {codeIntelligence.layer}
             {phoneToolbar ? (
@@ -2250,6 +2262,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     ) : null}
                     overPicture={showsViewerBody}
                     bottomInset={safeAreaInsets.bottom}
+                    onLayout={onToolbarSeatLayout}
                 />
             ) : null}
         </FloatingChromeClearedFrame>

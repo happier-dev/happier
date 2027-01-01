@@ -48,6 +48,8 @@ export type FileViewerBodyProps = Readonly<{
   onImageInfo?: (info: ImageWellInfo) => void;
   /** A video's or a recording's length (and a video's frame) once its player has loaded it, for the meta row. */
   onMediaInfo?: (info: FilePageMediaInfo) => void;
+  /** What floats over the end of a phone's page (its toolbar, the tab bar): each kind keeps its content clear of it. */
+  bottomInset?: number;
   /** Set while this kind can open in the Media stage (image, SVG, PDF, video). */
   stageRef?: React.Ref<FileViewerStageHandle | null>;
   pdf?: Readonly<{
@@ -110,7 +112,7 @@ function BinaryIdentity(props: FileViewerBodyProps) {
       ? `${kind} · ${formatAppDataBytes(props.sizeBytes, { kind: 'storage' })}`
       : kind;
   return (
-    <View style={styles.page} testID={props.testID}>
+    <View style={[styles.page, props.bottomInset ? { marginBottom: props.bottomInset } : null]} testID={props.testID}>
       <SurfaceStateCard
         testID={props.testID ? `${props.testID}-identity` : 'file-binary-identity'}
         // Not a failure: the file is what it is, and Download is the one thing to do with it (primary, P2 §3.8).
@@ -206,6 +208,7 @@ export function FileViewerBody(props: FileViewerBodyProps) {
           svgText={props.heldText ?? null}
           alphaCapable={viewer.alphaCapable}
           layout={props.layout ?? 'fill'}
+          bottomInset={props.bottomInset}
           originRef={originRef}
           {...(openInStage ? { onOpenStage: openInStage } : {})}
           {...(props.onImageInfo ? { onImageInfo: props.onImageInfo } : {})}
@@ -223,6 +226,7 @@ export function FileViewerBody(props: FileViewerBodyProps) {
             title: props.title,
             source: props.source,
             isActive: props.isActive,
+            bottomInset: props.bottomInset,
             ...(props.onMediaInfo ? { onMediaInfo: props.onMediaInfo } : {}),
             ...(props.onDownload ? { onDownload: props.onDownload } : {}),
             ...(props.onOpenInDefaultApp
@@ -242,6 +246,7 @@ export function FileViewerBody(props: FileViewerBodyProps) {
             source: props.source,
             isActive: props.isActive,
             findSurfaceId: props.findSurfaceId,
+            bottomInset: props.bottomInset,
             ...pdf,
             ...(props.onOpenInDefaultApp
               ? { onOpenInDefaultApp: props.onOpenInDefaultApp }
@@ -251,7 +256,12 @@ export function FileViewerBody(props: FileViewerBodyProps) {
         />
       );
     case 'html':
-      return <HtmlPreview title={props.title} text={props.heldText ?? null} testID={props.testID ?? 'file-viewer-body'} />;
+      // The document scrolls inside its own sandbox, so its frame ends where the page is clear.
+      return (
+        <View style={{ flex: 1, minHeight: 0, paddingBottom: props.bottomInset }}>
+          <HtmlPreview title={props.title} text={props.heldText ?? null} testID={props.testID ?? 'file-viewer-body'} />
+        </View>
+      );
     default:
       return <BinaryIdentity {...props} />;
   }

@@ -46,6 +46,8 @@ export type MediaPlayerBodyProps = Readonly<{
   initialTimeSeconds?: number;
   /** `stage`: the full-screen viewer; the video takes the stage's own room on its page colour, without a frame. */
   presentation?: 'page' | 'stage';
+  /** What floats over the page's bottom edge: the ground runs beneath it, the player stands above it. */
+  bottomInset?: number;
   testID?: string;
 }>;
 
@@ -331,7 +333,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
   return (
     // A phone video runs the full width with no side insets (lab FV6 spec); its downloading line keeps the gutter.
     <View testID={props.testID} style={[styles.page, phone && props.kind === 'video' && !failed ? styles.pagePhoneVideo : null,
-      stage ? styles.pageStage : null]}>
+      stage ? styles.pageStage : null, props.bottomInset ? { paddingBottom: theme.space.s32 + props.bottomInset } : null]}>
       {failed ? body : props.kind === 'video' ? (
         <View style={[styles.videoColumn, stage ? styles.videoColumnStage : null]}>
           <View style={[styles.videoWell, phone ? styles.videoWellPhone : null, stage ? styles.videoWellStage : null]}>{body}</View>

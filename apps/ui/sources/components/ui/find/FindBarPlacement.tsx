@@ -4,7 +4,7 @@ import { Animated, View, type LayoutChangeEvent } from 'react-native';
 import { ComposerKeyboardFloatingInset } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset';
 import { resolveOverlayMotionPreset, useOverlayMotionAnimation, useOverlayPresence } from '@/components/ui/overlays/motion/overlayMotion';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
+import { useFloatingChromeClearance, useReportPageBottomBar } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useFindComposerSlotSeat } from './FindComposerSlot';
 
@@ -98,12 +98,14 @@ export function FindBarPlacement(props: Readonly<{
         seated && !props.seatedInFlow,
         !visible,
     );
+    // Floating over the page's body, the seated bar says how far it reaches, so the last match scrolls clear of it.
+    const onSeatLayout = useReportPageBottomBar(seated && !props.seatedInFlow && !inComposerSlot && visible, chromeClearance, 'floating');
     if (inComposerSlot) return null;
     if (seated && props.seatedInFlow) {
         return <View testID={visible ? props.testID : undefined} pointerEvents="box-none">{bar}</View>;
     }
     return seated
-        ? <ComposerKeyboardFloatingInset testID={visible ? props.testID : undefined} baseBottom={chromeClearance}
+        ? <ComposerKeyboardFloatingInset testID={visible ? props.testID : undefined} baseBottom={chromeClearance} onLayout={onSeatLayout}
             style={{ position: 'absolute', left: 0, right: 0, zIndex: 20 }}>{bar}</ComposerKeyboardFloatingInset>
         : <View testID={visible ? props.testID : undefined} pointerEvents="box-none" onLayout={visible ? props.onLayout : undefined}
             style={{ position: 'absolute', top: 10, left: 14, right: 14, alignItems: 'flex-end', zIndex: 20 }}>{bar}</View>;

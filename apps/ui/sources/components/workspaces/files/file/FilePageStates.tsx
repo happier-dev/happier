@@ -109,12 +109,14 @@ export function FilePartialFooter(props: Readonly<{
     slice: 'head' | 'tail';
     sliceBytes: number;
     totalBytes: number;
+    /** What floats over the page's bottom edge (a phone's toolbar and tab bar). */
+    bottomInset?: number;
     onDownload?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const values = { slice: formatFilePageBytes(props.sliceBytes), size: formatFilePageBytes(props.totalBytes) };
     return (
-        <View testID="file-details-partial" style={styles.partial}>
+        <View testID="file-details-partial" style={[styles.partial, props.bottomInset ? { marginBottom: props.bottomInset } : null]}>
             <Icon name="info" size={14} color={theme.colors.text.tertiary} />
             <Text style={styles.partialText} numberOfLines={1}>
                 {props.slice === 'head' ? t('files.pane.page.showingFirst', values) : t('files.pane.page.showingLast', values)}

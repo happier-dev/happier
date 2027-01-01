@@ -50,6 +50,8 @@ export type PdfViewerProps = Readonly<{
   /** `stage`: pages stand on the Media stage's own backdrop in a reading column (lab MS1f). */
   presentation?: 'page' | 'stage';
   onOpenInDefaultApp?: () => void;
+  /** What floats over the page's bottom edge: the last page scrolls clear of it. */
+  bottomInset?: number;
   /** Reports the body's owned preview for stage handoffs without admitting a second source. */
   onPreviewChange?: (preview: FilePreviewSourceState) => void;
   testID?: string;

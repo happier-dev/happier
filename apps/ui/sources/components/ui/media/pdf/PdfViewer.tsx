@@ -141,7 +141,8 @@ function PdfViewerDocument(props: PdfViewerProps & Readonly<{
         matchCurrent: theme.colors.find.matchCurrent,
       },
       { gap: theme.space.s16 },
-    ), [
+    ) + (props.bottomInset ? `#pdf-pages{padding-bottom:${theme.space.s16 + props.bottomInset}px}` : ''), [
+    props.bottomInset,
     theme.colors.border.default,
     theme.colors.find.matchAll,
     theme.colors.find.matchCurrent,

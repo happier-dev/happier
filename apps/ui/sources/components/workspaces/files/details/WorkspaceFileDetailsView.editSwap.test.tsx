@@ -1048,6 +1048,69 @@ describe('File page View → Edit swap', () => {
         } finally { await screen.unmount(); root.remove(); window.getSelection()?.removeAllRanges(); }
     });
 
+    it.each([
+        ['View', 'src/retry.ts', 'export const attempts = 3;\n'],
+        ['Preview', 'README.md', '# Retry\n\nThe attempts stay at three.\n'],
+        ['Changes', 'src/retry.ts', 'export const attempts = 3;\n'],
+    ] as const)('ends the phone %s above the page toolbar and the tab bar, and makes that room once', async (view, path, text) => {
+        viewport.width = 390;
+        viewport.height = 844;
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
+        const { ComposerKeyboardFloatingInset } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        const { StyleSheet } = await import('react-native');
+        const tabBarHeight = 84;
+        const barHeight = 52;
+        transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode(text), name: path });
+        if (view === 'Changes') fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ entries: [
+            ScmWorkingEntrySchema.parse({ path, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+        ] }));
+        if (view === 'Changes') scmDiff = 'diff --git a/src/retry.ts b/src/retry.ts\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1 +1 @@\n-export const attempts = 2;\n+export const attempts = 3;\n';
+        let openFind: (query: string) => void = () => {};
+        function PhoneFile() {
+            const [seed, setSeed] = React.useState<import('@/components/appShell/panes/fileFindSeedHandoff').FileFindSeed | null>(null);
+            openFind = (query) => setSeed({ query, options: { matchCase: false, regex: false }, target: { kind: 'file', path } });
+            return <ModalProvider><SessionCockpitBottomChromeHeightContext.Provider value={tabBarHeight}>
+                <PageBottomBarSeatProvider><SurfaceStateSizeProvider size="phone">
+                    <WorkspaceFileDetailsView scopeId={`project:phone-foot-${view}`} scope={fixture.scope} filePath={path}
+                        initialView={view === 'Changes' ? { view: 'changes' } : undefined} sessionIdForAugmentation={null}
+                        findSeed={seed} onFindSeedConsumed={() => setSeed(null)} />
+                </SurfaceStateSizeProvider></PageBottomBarSeatProvider>
+            </SessionCockpitBottomChromeHeightContext.Provider></ModalProvider>;
+        }
+        const screen = await fixture.render(<PhoneFile />);
+        // The room after the body's last line: what the scrolling surface's own content is padded by.
+        const room = () => screen.findAll((node) => typeof node.type === 'string'
+            && (node.props.testID ?? node.props['data-testid']) === 'file-details-scroll')
+            .flatMap((scroller) => scroller.findAll((node) => typeof node.type === 'string'))
+            .map((node) => [node.props.style, node.props.contentContainerStyle].map((style) => Number(StyleSheet.flatten(style)?.paddingBottom) || 0))
+            .flat().reduce((sum, value) => sum + value, 0);
+        const layout = async (testID: string, height: number) => {
+            let host = screen.findHostByTestId(testID);
+            while (host && typeof host.props.onLayout !== 'function') host = host.parent;
+            await act(async () => { host?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }); });
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(view === 'Preview' ? 'attempts stay' : 'attempts'));
+            await flushHookEffects({ cycles: 4 });
+            const bar = view === 'Changes' ? 'file-review-bar' : 'file-page-toolbar';
+            await vi.waitFor(() => expect(screen.findHostByTestId(bar)).not.toBeNull());
+            await layout(bar, view === 'Changes' ? tabBarHeight + barHeight : barHeight);
+            const covered = view === 'Changes' ? 0 : tabBarHeight + barHeight;
+            // The body's own inset (at most one page gutter) comes on top of what the bars cover, and nothing else does.
+            expect(room()).toBeGreaterThanOrEqual(covered);
+            expect(room()).toBeLessThanOrEqual(covered + 16);
+            if (view !== 'View') return;
+            // Find takes the toolbar's place and reaches higher: the body ends above it while it is open.
+            await act(async () => openFind('attempts'));
+            await flushHookEffects({ cycles: 2 });
+            await act(async () => { screen.findByType(ComposerKeyboardFloatingInset).props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 120 } } }); });
+            expect(room()).toBeGreaterThanOrEqual(tabBarHeight + 120);
+            expect(room()).toBeLessThanOrEqual(tabBarHeight + 120 + 16);
+        } finally { await screen.unmount(); }
+    });
+
     it('seats the phone selection bar above the Edit key row, so Save stays reachable while lines are selected', async () => {
         viewport.width = 390;
         viewport.height = 844;

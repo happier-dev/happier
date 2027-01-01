@@ -45,6 +45,7 @@ export const HappierTextDiffViewer = React.memo<TextDiffViewerProps>((props) => 
                 showInactiveCommentAffordance={props.showInactiveCommentAffordance}
                 contentPaddingHorizontal={props.contentPaddingHorizontal}
                 contentPaddingVertical={props.contentPaddingVertical}
+                contentPaddingBottom={props.contentPaddingBottom}
                 wrapLines={wrapLines}
                 virtualized={props.virtualized ?? false}
                 showLineNumbers={props.showLineNumbers}

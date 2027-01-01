@@ -80,6 +80,8 @@ export type DiffViewerBaseProps = Readonly<{
     virtualized?: boolean;
     contentPaddingHorizontal?: number;
     contentPaddingVertical?: number;
+    /** Room after the last line for what floats over the page's end, as `CodeLinesView` takes it. */
+    contentPaddingBottom?: number;
     /**
      * Optional override for the web/desktop diff presentation style.
      * Useful for compact surfaces (e.g. timeline/tool cards) where split diffs

@@ -80,6 +80,7 @@ export const FileEditorPanel = React.memo(function FileEditorPanel(
           save={accessory.save}
           onFind={accessory.onFind}
           languageIntelligence={accessory.languageIntelligence}
+          status={accessory.status}
           onChanges={onChanges}
         />
       ) : null}

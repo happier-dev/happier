@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { renderScreen } from '@/dev/testkit';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
@@ -122,6 +122,34 @@ describe('EditorAccessoryBar', () => {
     } finally {
       keyboard.platform = 'web';
       keyboard.height = 0;
+    }
+  });
+
+  it('keeps the status line clear of the floating tab bar, with the keys and, once the keyboard closes, without them', async () => {
+    const tabBarHeight = 84;
+    const bar = () => (
+      <SessionCockpitBottomChromeHeightContext.Provider value={tabBarHeight}>
+        <CodeEditorAccessoryBar editor={null} save={{ visible: false, enabled: false, tone: 'default', onPress() {} }} status={<View testID="status" />} />
+      </SessionCockpitBottomChromeHeightContext.Provider>
+    );
+    const roomBelow = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+      let bottom = 0;
+      for (let node = screen.findHostByTestId('status'); node; node = node.parent) {
+        if (typeof node.type === 'string') bottom += Number(StyleSheet.flatten(node.props.style)?.paddingBottom ?? 0);
+      }
+      return bottom;
+    };
+    const screen = await renderScreen(bar());
+    try {
+      expect(screen.findHostByTestId('code-editor-accessory')).not.toBeNull();
+      expect(roomBelow(screen)).toBe(tabBarHeight);
+      keyboard.platform = 'ios';
+      await screen.update(bar());
+      expect(screen.findHostByTestId('code-editor-accessory')).toBeNull();
+      expect(roomBelow(screen)).toBe(tabBarHeight);
+    } finally {
+      await screen.unmount();
+      keyboard.platform = 'web';
     }
   });
 

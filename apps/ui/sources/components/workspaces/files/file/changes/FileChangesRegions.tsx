@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { presentDiffHunkKeep } from '@/components/ui/code/diff/hunks/diffHunkKeepLabels';
-import { Platform, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
 import { DiffHunkRowRegistryContext, useDiffHunkReadingLine } from '@/components/ui/code/diff/hunks/diffHunkReadingLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { FloatingChromeClearanceReservedContext } from '@/components/ui/layout/useFloatingChromeClearance';
 import { ReviewBar } from '@/components/workspaces/scm/review/hunkReview/ReviewBar';
 import { ReviewStrip } from '@/components/workspaces/scm/review/hunkReview/ReviewStrip';
 import { ScmFileViewedMark } from '@/components/sessions/files/comparison/ScmFileViewedMark';
@@ -112,6 +113,8 @@ export function FileChangesBody(
     image?: Readonly<{ scope: WorkspaceScopeBase; filePath: string; area?: ScmDiffArea; signature?: string | null; previousPath?: string | null; liveChangeKind?: string | null }> | null;
     /** The shared selection toolbar over the diff (web): the pane scope and Session Ask writes to. */
     ask?: FileChangesAsk | null;
+    /** What floats over the end of a phone's page: the picture comparison scrolls clear of it (the text diff is the page's own surface). */
+    bottomInset?: number;
     children: (surface: FileChangesDiffSurface) => React.ReactNode;
   }>,
 ) {
@@ -124,6 +127,8 @@ export function FileChangesBody(
     containsFocus: props.containsFocus,
   });
   const strip = review.controller.strip;
+  // The review bar ends the diff and clears the chrome under it, so nothing above it makes that room again.
+  const chromeReserved = React.useContext(FloatingChromeClearanceReservedContext) || (phone && strip.total > 0);
   // Phones: the bar acts on the change crossing the reading line (P5 §3.11), through the one review cursor.
   const readingLine = useDiffHunkReadingLine({
     enabled: phone && review.status === 'ready' && strip.total > 0,
@@ -146,14 +151,14 @@ export function FileChangesBody(
     <View ref={diffRootRef} collapsable={false} style={styles.body}
       onTouchStart={phone && Platform.OS !== 'web' ? readingLine.onTouchStart : undefined}>
       <DiffHunkRowRegistryContext.Provider value={phone ? readingLine.registry : null}>
-        {props.children({
+        <FloatingChromeClearanceReservedContext.Provider value={chromeReserved}>{props.children({
           unifiedDiff,
           hunks: review.hunks,
           reviewUnits: review.reviewUnits,
           scrollToLineId: leadingContent && !reviewMoved ? undefined : review.scrollToLineId,
           ...(phone && Platform.OS !== 'web' ? { onScroll: readingLine.onScroll } : {}),
           ...(leadingContent ? { leadingContent } : {}),
-        })}
+        })}</FloatingChromeClearanceReservedContext.Provider>
       </DiffHunkRowRegistryContext.Provider>
       {props.ask && (Platform.OS === 'web' || props.ask.lineRange) ? (
         <FileReadAskControls rootRef={diffRootRef} mode="diff" scopeId={props.ask.scopeId} scope={props.ask.scope}
@@ -226,7 +231,8 @@ export function FileChangesBody(
     return (
       <View style={styles.body}>
         {retainedFailure}
-        {imageCompare}
+        {/* Stacked on a phone, two pictures can be taller than the page. */}
+        {phone ? <ScrollView style={styles.body} testID="file-changes-image-scroll" contentContainerStyle={{ paddingBottom: props.bottomInset }}>{imageCompare}</ScrollView> : imageCompare}
         {viewer.kind === 'svg' && review.status === 'ready' && review.unifiedDiff ? textRegion(review.unifiedDiff) : null}
       </View>
     );
@@ -310,6 +316,7 @@ export function FileChangesSection(props: Readonly<{
     liveChangeKind?: string | null;
     /** Mounts the shared selection toolbar (Ask · Comment · Copy) over the diff; the page's pane scope and Session. */
     ask?: Pick<FileChangesAsk, 'scopeId' | 'sessionId' | 'active' | 'lineRange' | 'onCommentRange' | 'onPhoneBarShownChange' | 'rootRef'>;
+    bottomInset?: number;
     children: (surface: FileChangesDiffSurface) => React.ReactNode;
 }>) {
     const { review, keyboardActive, containsFocus, children, liveChangeKind } = props;
@@ -319,7 +326,7 @@ export function FileChangesSection(props: Readonly<{
             <View style={[sectionStyles.stripRow, { borderBottomColor: theme.colors.border.subtle }]}>
                 <FileChangesStrip review={review} />
             </View>
-            <FileChangesBody review={review} keyboardActive={keyboardActive} containsFocus={containsFocus}
+            <FileChangesBody review={review} keyboardActive={keyboardActive} containsFocus={containsFocus} bottomInset={props.bottomInset}
         image={{ scope: props.scope, filePath: props.filePath, area: props.area, signature: props.signature, previousPath: props.previousPath, liveChangeKind }}
         ask={props.ask ? { ...props.ask, scope: props.scope, filePath: props.filePath } : null}>
                 {children}

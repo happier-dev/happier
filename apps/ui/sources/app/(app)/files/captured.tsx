@@ -2,6 +2,7 @@ import * as React from 'react';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceFileDetailsView } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
+import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { normalizeWorkspaceScopeBase, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -20,10 +21,10 @@ export function WorkspaceRouteBody() {
     if (!scope || target?.kind !== 'file' || !target.changes?.comparisonId) {
         return <SurfaceStateCard replacesContent kind="error" title={t('common.unavailable')} />;
     }
-    return <WorkspaceFileDetailsView scopeId={`captured-file:${tryBuildWorkspaceCacheKey(scope)}:${target.changes.comparisonId}`}
+    return <PageBottomBarSeatProvider><WorkspaceFileDetailsView scopeId={`captured-file:${tryBuildWorkspaceCacheKey(scope)}:${target.changes.comparisonId}`}
         scope={scope} filePath={target.path} initialChanges={target.changes}
         initialView={{ view: 'changes' }} evidenceOnly presentation="screen" review={readCapturedFileReviewContext(params)}
-        sessionIdForAugmentation={typeof params.evidenceSessionId === 'string' ? params.evidenceSessionId : undefined} />;
+        sessionIdForAugmentation={typeof params.evidenceSessionId === 'string' ? params.evidenceSessionId : undefined} /></PageBottomBarSeatProvider>;
 }
 
 export default function CapturedFileRoute() { return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />; }

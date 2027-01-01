@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, StyleSheet as NativeStyleSheet, View } from 'react-native';
+import { Platform, StyleSheet as NativeStyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PluginUiHostedFileHeadV1, PluginUiHostedFileHeadPressV1 } from '@happier-dev/protocol/plugins/ui';
 
@@ -585,13 +585,14 @@ export function FilePageToolbar(props: Readonly<{
     /** The body under the bar is a picture or document (a PDF's white pages): the bar keeps its ink legible over it. */
     overPicture?: boolean;
     bottomInset: number;
+    onLayout?: (event: LayoutChangeEvent) => void;
 }>) {
     const showModes = props.modes.length > 1 && props.edit?.kind !== 'done' && props.edit?.kind !== 'save';
     // Under the phone's floating tab bar the toolbar floats just above it, never beneath it.
     const chromeClearance = useFloatingChromeClearance();
     if (!showModes && !props.find && !props.edit && !props.accessory) return null;
     return (
-        <View pointerEvents="box-none" style={[styles.toolbarHost, chromeClearance > 0 ? { bottom: chromeClearance } : null]}>
+        <View pointerEvents="box-none" onLayout={props.onLayout} style={[styles.toolbarHost, chromeClearance > 0 ? { bottom: chromeClearance } : null]}>
             <FloatingTabBarSurface testID="file-page-toolbar" bottomInset={chromeClearance > 0 ? 0 : props.bottomInset} stretch overPicture={props.overPicture}>
                 <View style={styles.toolbarRow}>
                     {showModes ? (
