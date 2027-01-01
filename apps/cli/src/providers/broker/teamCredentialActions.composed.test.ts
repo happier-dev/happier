@@ -26,7 +26,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+  DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+  DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -271,13 +275,10 @@ describe('two-Account finite broker Action through the real generic registry and
       const target = { kind: 'machine' as const, machineId };
       const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
         runtimeAccountId: accountId, serverId: homeId, serverIdentityId: homeId, externalActionTarget: target, actionRequestId: requestId };
-      const invocation = projectExternalActionRequesterInvocationV1({
-        actionId, context, account: { accountId, serverId: homeId }, target,
-      });
-      if (!invocation) throw new Error('Vercel requester invocation unavailable');
       await import('../../../../ui/sources/dev/vitestSetup');
       const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
       const { executeOriginalAccountMachineAction } = await import('../../../../ui/sources/sync/api/externalActionAccountTransport');
+      const { confirmOwnUiRefusal } = await import('../../../../ui/sources/sync/ops/actions/executeMachineActionAtDaemon');
       const { upsertServerProfile, setServerProfileIdentityForUrl, removeServerProfile } = await import('../../../../ui/sources/sync/domains/server/serverProfiles');
       const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
       const profile = await upsertServerProfile({ serverUrl });
@@ -296,8 +297,33 @@ describe('two-Account finite broker Action through the real generic registry and
       const account = await captureLazyActionAccountContext(profile.id, signal);
       let result;
       try {
-        result = await executeOriginalAccountMachineAction({ account, actionId, input, requestId, machineId,
-          machineTarget: target, invocation, requesterContext: context, authority: 'present_user', signal });
+        let originalAuthorizationToken: string | undefined;
+        const send = async (operand: unknown, requesterContext: Parameters<typeof confirmOwnUiRefusal>[2],
+          deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview']) => {
+          const invocation = projectExternalActionRequesterInvocationV1({
+            actionId, context: requesterContext, account: { accountId, serverId: homeId, serverIdentityId: homeId }, target,
+          });
+          if (!invocation || !requesterContext.actionRequestId) throw new Error('Vercel requester invocation unavailable');
+          const response = await executeOriginalAccountMachineAction({
+            account, actionId, input: operand, requestId: requesterContext.actionRequestId, machineId,
+            machineTarget: target, invocation, requesterContext, authority: 'present_user', signal,
+            onDeploymentCandidateAuthorized: token => { originalAuthorizationToken = token; },
+            ...(deploymentReview ? { deploymentReview } : {}),
+          });
+          if (!response) throw new Error('Vercel requester transport returned no result');
+          return response;
+        };
+        result = await send(input, context);
+        if (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !result.ok && result.errorCode === 'action_interactive_review_required') {
+          result = await confirmOwnUiRefusal(actionId, input, context, result, async () => true,
+            async (confirmedInput, reviewDigest, reviewedDeploymentInput) => {
+              const candidate = projectDeploymentReviewedCandidateV1(reviewedDeploymentInput);
+              if (!candidate || !originalAuthorizationToken) throw new Error('Missing reviewed Vercel candidate');
+              const confirmed = bindPresentUserActionConfirmationV1(actionId, confirmedInput,
+                { ...context, actionRequestId: crypto.randomUUID() }, reviewDigest, reviewedDeploymentInput);
+              return send(confirmedInput, confirmed, { candidate, originalAuthorizationToken });
+            });
+        }
       } finally {
         account.dispose();
         storage.mockRestore();
@@ -321,7 +347,9 @@ describe('two-Account finite broker Action through the real generic registry and
       const environment = actorKind === 'member' && requesterMode === 'plain'
         ? await fixture.createSavedEnvironment(actor.machineId) : null;
       const draftInput = { v: 1, serverId: homeId, credentialRef, credentialPrincipal, providerAccountId: 'team_orders',
-        sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'preview' } },
+        ...(actorKind === 'owner' ? { sourceMethod: 'gitIntegration',
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'team/orders' } }
+          : { sourceMethod: 'upload' }), providerEnvironment: { kind: 'native', selection: { kind: actorKind === 'owner' ? 'production' : 'preview' } },
         ...(environment ? { environmentId: environment.environmentId, expectedRevision: environment.revision } : {}) };
       phase = 'Check the Vercel project';
       const checked = await execute(actor.accountId, actor.machineId, actor.credentials, ACTION_INVOKE_ACTION_ID_V1,
@@ -347,7 +375,7 @@ describe('two-Account finite broker Action through the real generic registry and
       } });
       if (actorKind === 'owner') {
         phase = 'Link the checked Vercel project';
-        const linkEnvironment = await fixture.createSavedEnvironment(actor.machineId);
+        const linkEnvironment = await fixture.createSavedEnvironment(actor.machineId, 'members');
         const { buildPlatformTargetLinkInput } = await import('../../../../ui/sources/components/projects/deployments/platformTargetLink');
         const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1');
         const linkInput = buildPlatformTargetLinkInput({
@@ -373,10 +401,87 @@ describe('two-Account finite broker Action through the real generic registry and
         expect(fixture.vercelProvider.requests).toContainEqual({
           method: 'GET', path: '/v10/projects/prj_orders/env', authorization: 'Bearer shared-token',
         });
+        const { readFiniteActionOperationAddress } = await import('@/cli/actions/finiteOutcome');
+        const { readActionOperationTerminalResultV1 } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { DeploymentReceiptResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const address = { serverId: homeId, environmentId: link.environmentId };
+        const target = { ...address, targetLinkId: link.targetLinkId };
+        const deployInput = { ...target, sourceMethod: 'gitIntegration', sha: '1234567890123456789012345678901234567890' };
+        const owner = (id: ActionId, input: unknown) => execute(actor.accountId, actor.machineId, actor.credentials, id, input);
+        const colleague = (id: ActionId, input: unknown) => execute(shared.recipient.id, actor.machineId, fixture.recipientCredentials, id, input);
+        const confirmAndWait = async (accountId: string, send: typeof owner) => {
+          const input = { ...deployInput, requestKey: crypto.randomUUID() };
+          const submitted = (await send(DEPLOYMENT_DEPLOY_ACTION_ID_V1, input)).result;
+          expect(submitted, JSON.stringify(submitted)).toMatchObject({ ok: true, result: { ok: true, kind: 'pending' } });
+          if (!submitted.ok) throw new Error('Missing pending Vercel Deploy');
+          const operation = await readFiniteActionOperationAddress(input, submitted.result);
+          if (!operation) throw new Error('Missing Vercel Deploy operation address');
+          // Await the daemon's own completion signal before submitting the other person's Deploy.
+          const settled = await fixture.waitForOperation(accountId, operation.machineId, operation.operationId, AbortSignal.timeout(90_000));
+          const outcome = settled && readActionOperationTerminalResultV1(settled);
+          if (!outcome?.ok) throw new Error(`Vercel Deploy operation did not succeed: ${JSON.stringify(outcome)}`);
+          const receipt = DeploymentReceiptResultV1Schema.parse(outcome.result);
+          expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true, state: 'succeeded' });
+          if (!receipt.ok || !('deploymentId' in receipt)) throw new Error('Missing completed Vercel Deploy');
+          return receipt.deploymentId;
+        };
+        phase = 'Confirm first Git-connected Deploy and wait for serving';
+        const firstDeployment = await confirmAndWait(actor.accountId, owner);
+        expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_1');
+        phase = 'Confirm colleague Git-connected redeploy and wait for serving';
+        const secondDeployment = await confirmAndWait(shared.recipient.id, colleague);
+        expect(secondDeployment).not.toBe(firstDeployment);
+        const secondRelease = { ...target, deploymentId: secondDeployment };
+        const readServing = async () => {
+          const current = (await owner(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address)).result;
+          expect(current, JSON.stringify(current)).toMatchObject({ ok: true, result: {
+            ok: true, targetLinks: [expect.objectContaining({ id: link.targetLinkId, activeDeploymentId: secondDeployment })],
+          } });
+          if (!current.ok) throw new Error('Missing Environment');
+          const environment = DeploymentActionOutputSchemasV1[DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1].parse(current.result);
+          if (!environment.ok) throw new Error('Missing Environment');
+          return environment.environment;
+        };
+        phase = 'Read the serving release and both build logs';
+        const serving = await readServing();
+        expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_2');
+        const observation = (await colleague(DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, secondRelease)).result;
+        expect(observation, JSON.stringify(observation)).toMatchObject({ ok: true, result: { ok: true,
+          receipt: { deployment: { id: secondDeployment, state: 'succeeded' }, providerDeploymentId: 'dpl_orders_2' },
+        } });
+        for (const send of [owner, colleague]) {
+          const log = (await send(DEPLOYMENT_LOGS_READ_ACTION_ID_V1, { ...secondRelease, kind: 'build' })).result;
+          expect(log, JSON.stringify(log)).toMatchObject({ ok: true, result: {
+            ok: true, kind: 'build', logs: { kind: 'page', page: { text: 'Built dpl_orders_2\n' } },
+          } });
+        }
+        phase = 'Save hosted variables as the colleague';
+        // Editing needs Team management independently of the connection and deployer rights.
+        await fixture.setColleagueRole('admin');
+        const { result: saved } = await colleague(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, { ...address, expectedRevision: serving.revision,
+          set: [{ purpose: 'variable', name: 'BUILD_LABEL', phase: 'runtime', source: { kind: 'value', value: 'colleague-save' } }],
+          remove: [],
+        }).finally(() => fixture.setColleagueRole('member'));
+        expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: {
+          ok: true, providerVariables: { failures: [], persisted: true },
+        } });
+        expect(fixture.vercelProvider.variables).toEqual([
+          expect.objectContaining({ key: 'BUILD_LABEL', value: 'colleague-save', target: ['production'] }),
+        ]);
+        phase = 'Withdraw the Team connection and refuse another Deploy';
+        expect(await fixture.revokeAudience()).toMatchObject({ ok: true });
+        const refused = (await colleague(DEPLOYMENT_DEPLOY_ACTION_ID_V1, { ...deployInput, requestKey: crypto.randomUUID() })).result;
+        expect(refused, JSON.stringify(refused)).toMatchObject({
+          ok: false, errorCode: 'resource_forbidden', effectAttempted: false,
+          details: { failure: { code: 'resource_forbidden', phase: 'admission' } },
+        });
+        await readServing();
+        expect(fixture.vercelProvider.deployments).toEqual(['dpl_orders_1', 'dpl_orders_2']);
+        expect(fixture.vercelProvider.servingDeployment).toBe('dpl_orders_2');
       }
     }
     expect(fixture.directMaterialReads).toBe(0);
-    expect(fixture.vercelProvider.requests.every(request => request.method === 'GET' && request.authorization === 'Bearer shared-token')).toBe(true);
+    expect(fixture.vercelProvider.requests.every(request => request.authorization === 'Bearer shared-token')).toBe(true);
   }, 180_000);
 
   it.each([
