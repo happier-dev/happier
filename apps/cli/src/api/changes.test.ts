@@ -49,7 +49,7 @@ describe('fetchChanges', () => {
     });
   });
 
-  it('rejects a widened pluginDomain change hint before it reaches recovery', async () => {
+  it.each([true, false])('accepts additive pluginDomain hints only for the matching plugin (%s)', async matches => {
     (axios.get as any).mockResolvedValue({
       status: 200,
       data: {
@@ -60,7 +60,7 @@ describe('fetchChanges', () => {
           changedAt: Date.now(),
           hint: {
             pluginDomain: 'availability',
-            pluginId: 'example.tasks',
+            pluginId: matches ? 'example.tasks' : 'different.plugin',
             revision: 1,
           },
         }],
@@ -68,7 +68,14 @@ describe('fetchChanges', () => {
       },
     });
 
-    await expect(fetchChanges({ token: 't', after: 0 })).resolves.toMatchObject({ status: 'error' });
+    const result = await fetchChanges({ token: 't', after: 0 });
+    if (!matches) {
+      expect(result).toMatchObject({ status: 'error' });
+      return;
+    }
+    expect(result).toMatchObject({ status: 'ok' });
+    if (result.status !== 'ok') throw new Error('expected ok');
+    expect(result.response.changes[0]?.hint).toEqual({ pluginDomain: 'availability', pluginId: 'example.tasks' });
   });
 
   it.each([false, true])('parses cursor-gone (410) with additive answer %s', async (additive) => {

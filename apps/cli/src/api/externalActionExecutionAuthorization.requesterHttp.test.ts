@@ -1418,7 +1418,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       expect(String(url)).toBe(`https://home.example/v1/actions/${actionId}/execution-authorization`);
       return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable',
         requestId: reply === 'mismatched' ? 'another-request' : requestId,
-        diagnostic: reply === 'malformed' ? { ...diagnostic, machineId: 'private-identifier' } : diagnostic } };
+        diagnostic: reply === 'malformed' ? { ...diagnostic, machineId: { invalid: true } } : diagnostic } };
     });
     const result = await executionAuthorizationOwner.dispatchOriginalAccountAction({ actionId,
       input: { machineId: target.machineId }, requestId, target,

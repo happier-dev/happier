@@ -68,7 +68,7 @@ MemFree: 1000 kB
         await publishSample(160, 540, 40_000);
         await expect(watch(careful)).resolves.toBe('full');
         await expect(watch(ordinary)).resolves.toBe('room');
-        await expect(watch({ ...careful, cpuBusy: 90 })).resolves.toBeNull();
+        await expect(watch({ ...careful, maximumCpuBusyPercent: 'invalid' })).resolves.toBeNull();
         closeViewer();
         expect(sampler.isSampling()).toBe(true);
         await publishSample(190, 610, 30_000);

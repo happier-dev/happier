@@ -119,8 +119,11 @@ it.each(['retained', 'revoked', 'replaced_process'] as const)('generates a repla
   expect(first?.index.lifecycle, JSON.stringify(first?.progress)).toBe('waiting_for_review');
   if (!first || first.progress.execution?.kind !== 'detached_run') throw new Error('Missing first reviewed detached result');
   const detachedRunId = first.progress.execution.runId;
-  expect((await readRetainedExecutionRunRecord(detachedRunId))?.state.resumeHandle)
-    .toMatchObject({ providerSessionId: 'workflow-connected-conversation' });
+  // The Workflow can report review readiness while the Run host persists its checkpoint.
+  await vi.waitFor(async () => {
+    expect((await readRetainedExecutionRunRecord(detachedRunId))?.state.resumeHandle)
+      .toMatchObject({ providerSessionId: 'workflow-connected-conversation' });
+  }, { timeout: 60_000 });
   if (binding === 'revoked') {
     await deleteQualifiedConnectedAccountCredentialV4({ token: f.home.token, deletion: {
       ref, expectedCredentialRevision: credential.credentialRevision, cleanupGroupReferences: false,

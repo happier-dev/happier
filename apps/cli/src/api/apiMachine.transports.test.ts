@@ -145,8 +145,8 @@ describe('ApiMachineClient transports', () => {
     try {
         await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
         const hint = { type: 'machine-session-birth-published', sessionId: 'accepted-session' };
-        socket.trigger('ephemeral', { ...hint, sessionId: 'unrelated-session' });
-        socket.trigger('ephemeral', { ...hint, content: 'must-not-be-accepted' });
+        socket.trigger('ephemeral', { ...hint, sessionId: 'unrelated-session', newerHomeFact: true });
+        socket.trigger('ephemeral', { ...hint, sessionId: { invalid: true } });
         socket.trigger('ephemeral', hint);
         expect(recheck).toHaveBeenCalledExactlyOnceWith('publication');
         expect(onScopedSessionGrantPublished.mock.calls).toEqual([['unrelated-session'], ['accepted-session']]);
