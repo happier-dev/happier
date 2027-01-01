@@ -20,6 +20,7 @@ import { createWorkflowRunRecoveryReader } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { freezeActionCompletionContractV1, prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -782,6 +783,8 @@ describe('Workflow root recovery', () => {
     try {
       post.mockRejectedValue(heartbeatHttpFailure(status));
       await vi.advanceTimersByTimeAsync(5_000);
+      // A 401 loads the saved sign-in recovery code before reporting the refusal.
+      await settleLazyImports();
       expect(h.signal()?.aborted).toBe(true);
     } finally {
       h.worker.abort(); h.releaseRead(); await h.execution;
