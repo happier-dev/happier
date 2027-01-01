@@ -788,7 +788,7 @@ function transportFor(
       ok: true,
       value: {
         ok: true,
-        items: serverJoin ? receipts.map((receipt, index) => projectOpenedDeploymentHistoryEntryV1(receipt, RECEIPT_TITLES[index] ?? '')) : receipts.map((receipt, index) => ({
+        items: serverJoin ? onMachine(receiptFixtures, machineId).map((receipt, index) => projectOpenedDeploymentHistoryEntryV1(receipt, RECEIPT_TITLES[index] ?? '')) : receipts.map((receipt, index) => ({
           ...receipt.deployment,
           title: RECEIPT_TITLES[index],
           // What the server projects from each receipt's opened contents: its steps and the version it deployed.

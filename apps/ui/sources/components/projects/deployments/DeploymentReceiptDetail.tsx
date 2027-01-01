@@ -544,8 +544,9 @@ export const DeploymentReceiptDetail = React.memo(
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (deploy && !hosted) {
         const placement = { environmentId, targetLinkId: againTarget, requestKey };
-        if (join?.sameRelease && content.sourceIntent) {
-          const { sourceIntent } = content;
+        const { sourceIntent } = content;
+        // Only a platform builds a branch reference; a server joins an own-server release.
+        if (join?.sameRelease && sourceIntent && sourceIntent.kind !== 'repositoryRef') {
           const services = 'services' in content && content.services ? { services: content.services } : {};
           void againPress.press(() => deploy({ ...placement, ...services, sourceIntent }), options);
           return;
