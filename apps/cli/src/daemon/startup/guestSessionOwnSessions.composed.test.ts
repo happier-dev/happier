@@ -1,32 +1,17 @@
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { encodePluginUiArtifactArchiveBodyV1 } from '@happier-dev/protocol/plugins/ui';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema, SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createConfirmedSessionSendClaimV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { deliverSessionInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
-  TriageSourceAdministrationActionResultV1Schema, TriageSourceInstanceDraftV1Schema } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
 import { UserMessageSchema } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
-import { resolveAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
-import { buildAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import * as nativeHttp from '@/utils/loadUndici';
-import { createPluginAvailabilityOperations } from '../../../../server/sources/app/plugins/availability/operations';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
 import { buildTriageEntryAttachmentDraftV1 } from '../../../../../packages/plugins/triage/src/composer/mutationPlan';
-import { GITHUB_PLUGIN } from '../../../../../packages/plugins/scm-github/src/manifest';
-import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, githubRepositoryApiPath } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
-import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
-import { encodeGithubTriageConfiguration, GITHUB_TRIAGE_ACCOUNT_SCOPE_V1 } from '../../../../../packages/plugins/scm-github/src/triage/configuration';
-import { buildGithubEntryLocalRef } from '../../../../../packages/plugins/scm-github/src/triage/identity';
-import { buildGithubEntryLocator } from '../../../../../packages/plugins/scm-github/src/triage/locator';
-import { toTriageLocator } from '../../../../../packages/plugins/scm-github/src/triage/mapping/protocol';
-import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
-  GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_AUTHENTICATED_USER_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { TRIAGE_ENTRY_ATTACHMENT_LOCAL_ID_V1, TriageComposerEntryAttachmentValueV1Schema } from '../../../../../packages/plugins/triage/src/composer/attachmentValue';
+import { createTriageEntryAttachmentRuntime } from '../../../../../packages/plugins/triage/src/composer/attachmentRuntime';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -89,8 +74,8 @@ import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turn
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
-import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
@@ -1039,176 +1024,103 @@ async function startDiscussion({ home, serverId, features }: Home, sessionId?: s
   return (await db.discussion.findFirstOrThrow({ where: { ownerAccountId: home.accountId }, select: { id: true } })).id;
 }
 
-function openGuestAttachmentHome() {
-  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__ENABLED', '1');
-  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ARTIFACT_BYTES', String(16 * 1024 * 1024));
-  vi.stubEnv('HAPPIER_FEATURE_PLUGINS_UI_ARTIFACT_HOSTING__MAX_ACCOUNT_BYTES', String(64 * 1024 * 1024));
-  return openHome(undefined, false, false, true, undefined, true);
-}
-
-const triageHomeReleases = () => Promise.all([
-  { manifest: TRIAGE_PLUGIN.manifest, directory: 'triage', artifactId: 'triage-account-runtime', archiveDigestCharacter: 'a' },
-  { manifest: GITHUB_PLUGIN.manifest, directory: 'scm-github', artifactId: 'github-account-runtime', archiveDigestCharacter: 'b' },
-].map(({ directory, ...artifact }) => {
-  const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins', directory);
-  return buildAuthoredAccountActionRelease({ ...artifact, accountArtifactId: randomUUID(), activateExport: 'activate',
-    manifestExport: null, source: { projectRoot, entryPath: join(projectRoot, 'src/accountRuntime.ts') } });
-}));
-let triageReleases: ReturnType<typeof triageHomeReleases> | undefined;
-
-async function openGuestAttachmentSender(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, credentials: StoredCredentials) {
+async function sendGuestTaskInput(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>,
+  credentials: StoredCredentials, sessionId: string, taskId: string) {
   const { home, serverId, features } = fixture;
-  const accountId = guest.accountId;
-  return runWithServerHttpBaseUrl(home.baseUrl, async () => {
-    const availability = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => home.serverId });
-    const store = createCredentialedAccountArtifactStore(credentials);
-    for (const { release, hostedArtifacts } of await (triageReleases ??= triageHomeReleases())) {
-      const pluginId = release.ref.pluginId;
-      await availability.publishRelease({ accountId, input: { facts: release, sourceClass: 'registryPackage' } });
-      await availability.setIntent({ accountId, input: { pluginId, desiredVersion: release.ref.version,
-        enabled: true, offlineUiHosting: 'enabled', writableCollections: release.collectionContracts, expectedRevision: null } });
-      for (const hosted of hostedArtifacts) {
-        // Account execution reads the first web slot for each React Native artifact.
-        const slot = release.uiSlots.find(slot => slot.artifactId === hosted.graphArtifactId
-          && slot.platform === 'web' && slot.tier === 'reactNative');
-        if (!slot) throw new Error(`Missing Account execution slot for ${hosted.graphArtifactId}`);
-        const artifact = await store.prepareStoredEnvelope({ header: hosted.archive.header,
-          body: encodePluginUiArtifactArchiveBodyV1(hosted.archive.body) });
-        await availability.publishUiArtifact({ accountId, input: { release: release.ref, slot, accountArtifactId: randomUUID(), artifact } });
-      }
-    }
-
-    const credentialRef = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'guest-github' };
-    const modeId = normalizePluginManifestV2(GITHUB_PLUGIN.manifest).contributes.connectedAccountDescriptors
-      .find(descriptor => descriptor.id === credentialRef.service.localId)?.authentication.defaultModeId;
-    if (!modeId) throw new Error('Missing GitHub authentication mode');
-    const githubToken = 'fixture-guest-github-token';
-    await mutateQualifiedConnectedAccountCredentialV4({ token: credentials.token, mutation: { ref: credentialRef,
-      authenticationModeId: modeId, expectedCredentialRevision: null, metadata: { kind: 'token', scopes: [] },
-      content: await sealConnectedAccountContentForWrite({ credentials, randomBytes, serverBaseUrl: home.baseUrl,
-        accountMode: guest.encryptionMode, kind: 'credential', payload: { v: 1, values: { token: githubToken } } }) } });
-
-    const http = await nativeHttp.loadUndici();
-    const githubRequests: string[] = [];
-    const github = vi.spyOn(nativeHttp, 'loadUndici').mockResolvedValue({
-      ...http,
-      async fetch(input, init) {
-        const url = new URL(typeof input === 'object' && 'url' in input ? input.url : String(input));
-        if (url.hostname !== 'api.github.com') return http.fetch(input, init);
-        const requestHeaders = typeof input === 'object' && 'headers' in input ? input.headers : init?.headers;
-        expect(new http.Headers(requestHeaders).get('authorization')).toBe(`Bearer ${githubToken}`);
-        githubRequests.push(url.pathname);
-        const repositoryPath = githubRepositoryApiPath(GITHUB_FIXTURE_OTHER_REPOSITORY_ID);
-        const issuePath = GITHUB_ISSUE_RESPONSE.url;
-        if (url.pathname === '/user') return http.Response.json(GITHUB_AUTHENTICATED_USER_RESPONSE);
-        if (url.pathname === repositoryPath || url.href === GITHUB_OTHER_REPOSITORY_RESPONSE.url) {
-          return http.Response.json(GITHUB_OTHER_REPOSITORY_RESPONSE);
-        }
-        if (url.href === issuePath || url.pathname === `${repositoryPath}/issues/${GITHUB_ISSUE_RESPONSE.number}`) {
-          return http.Response.json(GITHUB_ISSUE_RESPONSE);
-        }
-        if (url.pathname.endsWith('/comments')) return http.Response.json([]);
-        throw new Error(`Unexpected GitHub request to ${url.pathname}`);
-      },
-    });
-    fixture.cleanups.push(() => github.mockRestore());
-
-    const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',
-      allowCacheFallback: false, publication: 'invocation', caller: 'requester_action_admission',
-      expectedAccountEncryptionMode: guest.encryptionMode });
-    const isCurrent = async () => true;
-    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
-      serverHttpBaseUrl: home.baseUrl, isCurrent });
-    const { registry } = await resolveAccountExecutionRuntime({
-      accountExecution: { credentials, serverUrl: home.baseUrl, serverId, serverIdentityId: home.serverId,
-        machineId: guest.machineId, savedSecretOperationContext, isCurrent },
-      pluginIds: [TRIAGE_PLUGIN.manifest.id, GITHUB_PLUGIN.manifest.id],
-      resolveServerFeaturesSnapshot: () => features,
-    });
-    fixture.cleanups.push(() => registry.dispose());
-
-    const cli = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: home.baseUrl,
-      serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
-    const actor = { surface: 'cli' as const, authority: 'present_user' as const, serverId,
-      serverIdentityId: home.serverId, runtimeAccountId: accountId };
-    const source = { pluginId: GITHUB_PLUGIN.manifest.id, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
-    const configured = await cli.execute(ACTION_INVOKE_ACTION_ID_V1, {
-      action: { pluginId: TRIAGE_PLUGIN.manifest.id, localId: TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1 },
-      input: { v: 1, kind: 'create', source, draft: TriageSourceInstanceDraftV1Schema.parse({
-        v: 1, binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: credentialRef },
-        localInstanceKey: 'github.com', keyStability: 'stable',
-        configuration: { v: 1, token: encodeGithubTriageConfiguration(GITHUB_TRIAGE_ACCOUNT_SCOPE_V1) },
-        locator: { v: 1, displayLabel: 'Guest GitHub' },
-      }) },
-    }, actor);
-    if (!configured.ok) throw new Error(`Configure guest GitHub: ${JSON.stringify(configured)}`);
-    const created = TriageSourceAdministrationActionResultV1Schema.parse(configured.result);
-    if (created.kind !== 'active' && created.kind !== 'reused') throw new Error(JSON.stringify(created));
-
-    return {
-      async send(sessionId: string, taskId: string) {
-        const issue = buildGithubEntryLocalRef({ kindId: 'issue', repositoryId: GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
-          nativeItemId: GITHUB_ISSUE_RESPONSE.number });
-        const locator = buildGithubEntryLocator({ owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_OTHER_REPOSITORY,
-          entryNumber: String(GITHUB_ISSUE_RESPONSE.number), webUrl: GITHUB_ISSUE_RESPONSE.html_url });
-        if (!issue || !locator) throw new Error('Missing GitHub issue address');
-        const task = buildTriageEntryAttachmentDraftV1({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) },
-          sourceInstance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance, presentation: { label: 'Guest Task' } });
-        const githubIssue = buildTriageEntryAttachmentDraftV1({ entryRef: { source, ...issue },
-          sourceInstance: { source, sourceInstanceId: created.sourceInstanceId },
-          lastKnownLocator: toTriageLocator(locator), presentation: { label: 'Guest GitHub issue' } });
-        if (!task || !githubIssue) throw new Error('Missing authored attachment');
-        const pluginId = TRIAGE_PLUGIN.manifest.id;
-        // The requester has a separate Machine runtime. Its local sign-in is
-        // the guest, while the Session host retains the lender sign-in.
-        await writeStoredCredentialsForServerId(serverId, credentials);
-        const accountAuthority = { credentials, serverUrl: home.baseUrl, serverId,
-          serverIdentityId: home.serverId, machineId: guest.machineId, savedSecretOperationContext, isCurrent };
-        const deliveryFailures: unknown[] = [];
-        const sent = await runWithServerHttpBaseUrl(home.baseUrl, async () => {
-          try {
-            const requester = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
-              pluginIds: [pluginId, GITHUB_PLUGIN.manifest.id],
-              resolveCurrentMachineId: () => guest.machineId,
-              resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home.serverId, machineId: guest.machineId }),
-              resolveServerFeaturesSnapshot: () => features,
-              externalActionHomeBinding: { serverId, serverIdentityId: home.serverId },
-              deploymentAccountExecution: accountAuthority,
-              accountStorageDependencies: { readCredentials: async () => credentials, resolveBaseUrl: () => home.baseUrl,
-                resolveAccountScopeKey: () => snapshot.scopeKey ?? null, isCurrentAccount: isCurrent },
-            } });
-            try {
-              const sender = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: home.baseUrl,
-                serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features,
-                resolveComposerAttachmentSendPreparation: () => requester.registry.composerAttachments ?? null });
-              const runtime = requester.registry.pluginFinalPolicyCurrentRuntimesById?.get(pluginId);
-              if (!runtime) throw new Error('Missing active Triage Machine runtime');
-              const actionCaller = resolvePluginActionCaller({ plugin: { id: pluginId },
-                contribution: { id: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, surface: 'ui',
-                occurrenceId: runtime.occurrenceId, sourceCustody: runtime.sourceCustody });
-              if (!actionCaller) throw new Error('Missing current Triage caller');
-              const claimSend = createConfirmedSessionSendClaimV1({ serverId, sessionId }, (a, b) => a === b);
-              return await deliverSessionInputV1({ sessionId, serverId, idempotencyKey: randomUUID(),
-                onFailure: detail => deliveryFailures.push(detail),
-                buildInput: () => ({ kind: 'input', text: 'Please verify these two entries.', attachments: [task, githubIssue] }),
-                execute: async (actionId, input, options) => {
-                  const presentUserSessionSend = claimSend(actionId, input, options?.sessionAddress?.serverId);
-                  expect(presentUserSessionSend).toBe(sessionId);
-                  const result = await sender.execute(actionId, input, { surface: 'plugin', authority: 'account_automation',
-                    serverId, serverIdentityId: home.serverId, runtimeAccountId: accountId, actionCaller,
-                    presentUserSessionSend, signal: options?.signal });
-                  if (!result.ok) throw new PluginError({ code: result.errorCode, message: result.error, effectAttempted: false });
-                  return SessionMessageSendActionResultV1Schema.parse(result.result);
-                },
-              });
-            } finally { await requester.dispose(); }
-          } finally { await writeStoredCredentialsForServerId(serverId, fixture.ownerCredentials); }
-        });
-        expect(sent, JSON.stringify(deliveryFailures)).toBe('accepted');
-        expect(githubRequests.some(path => path.endsWith(`/issues/${GITHUB_ISSUE_RESPONSE.number}`))).toBe(true);
-      },
-    };
+  const source = createTriageSourceV1Fixture();
+  const issue = source.getResult;
+  if (issue.kind !== 'present') throw new Error('Expected a present issue fixture');
+  const issueInstance = source.configuredInstance.instance;
+  const taskDraft = buildTriageEntryAttachmentDraftV1({
+    entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) },
+    sourceInstance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance, presentation: { label: 'Guest Task' },
   });
+  const issueDraft = buildTriageEntryAttachmentDraftV1({
+    entryRef: { source: issueInstance.source, ...issue.localRef, kindId: 'issue' },
+    sourceInstance: issueInstance, presentation: { label: 'Guest issue' },
+  });
+  if (!taskDraft || !issueDraft) throw new Error('Missing authored attachment');
+
+  const requester = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features });
+  const { prepareForSend } = createTriageEntryAttachmentRuntime();
+  // Stand in for the attachment source at its authored plugin boundary. Task reads,
+  // requester-side preparation, the Home handoff and provider dispatch stay real.
+  const plugin = definePlugin({
+    id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+    composer: { attachments: { [TRIAGE_ENTRY_ATTACHMENT_LOCAL_ID_V1]: {
+      title: 'Entry', icon: 'error', cardinality: 'many', value: TriageComposerEntryAttachmentValueV1Schema,
+      runtime: {
+        prepareForSend,
+        async resolveForDispatch(request) {
+          return { attachments: await Promise.all(request.attachments.map(async ({ instanceId, value, key }) => {
+            const { entryRef } = TriageComposerEntryIdentityValueV1Schema.parse(value);
+            if (key === issueDraft.value.key) {
+              expect(entryRef).toMatchObject({ source: issueInstance.source, entryId: issue.localRef.entryId });
+              return { instanceId, status: 'ready' as const, context: issue.snapshot.title };
+            }
+            expect(key).toBe(taskDraft.value.key);
+            const read = await requester.execute(INTERNAL_TASK_READ_ACTION_ID_V1, { taskId: entryRef.entryId }, {
+              surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' },
+            });
+            if (!read.ok) throw new Error(JSON.stringify(read));
+            const task = InternalTaskReadOutputSchema.parse(read.result);
+            if (!('status' in task) || task.status !== 'applied') throw new Error(JSON.stringify(task));
+            expect(task.scope.accountId).toBe(guest.accountId);
+            return { instanceId, status: 'ready' as const, context: task.todo.title };
+          })) };
+        },
+      },
+    } } },
+  });
+  await writeStoredCredentialsForServerId(serverId, credentials);
+  try {
+    await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+      const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+        async resolveContributes(happyHomeDir) {
+          return createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'first_party',
+          }));
+        },
+        plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+        runtimeOptions: {
+          resolveCurrentMachineId: () => guest.machineId,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home.serverId, machineId: guest.machineId }),
+          resolveServerFeaturesSnapshot: () => features,
+          accountStorageDependencies: { readCredentials: async () => credentials, resolveBaseUrl: () => home.baseUrl },
+        },
+      });
+      try {
+        const sender = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials, serverId,
+          serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, resolveServerFeaturesSnapshot: () => features,
+          resolveComposerAttachmentSendPreparation: () => runtime.registry.composerAttachments ?? null });
+        const occurrence = runtime.registry.pluginFinalPolicyCurrentRuntimesById?.get(plugin.manifest.id);
+        if (!occurrence) throw new Error('Missing current attachment runtime');
+        const actionCaller = resolvePluginActionCaller({ plugin: plugin.manifest,
+          contribution: { id: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, surface: 'ui',
+          occurrenceId: occurrence.occurrenceId, sourceCustody: occurrence.sourceCustody });
+        if (!actionCaller) throw new Error('Missing current attachment caller');
+        const claimSend = createConfirmedSessionSendClaimV1({ serverId, sessionId }, (a, b) => a === b);
+        const failures: unknown[] = [];
+        const sent = await deliverSessionInputV1({ sessionId, serverId, idempotencyKey: randomUUID(),
+          onFailure: detail => failures.push(detail),
+          buildInput: () => ({ kind: 'input', text: 'Please verify these two entries.', attachments: [taskDraft, issueDraft] }),
+          execute: async (actionId, input, options) => {
+            const presentUserSessionSend = claimSend(actionId, input, options?.sessionAddress?.serverId);
+            expect(presentUserSessionSend).toBe(sessionId);
+            const result = await sender.execute(actionId, input, { surface: 'plugin', authority: 'account_automation',
+              serverId, serverIdentityId: home.serverId, runtimeAccountId: guest.accountId, actionCaller,
+              presentUserSessionSend, signal: options?.signal });
+            if (!result.ok) throw new PluginError({ code: result.errorCode, message: result.error, effectAttempted: false });
+            return SessionMessageSendActionResultV1Schema.parse(result.result);
+          },
+        });
+        expect(sent, JSON.stringify(failures)).toBe('accepted');
+      } finally { await runtime.dispose(); }
+    });
+  } finally { await writeStoredCredentialsForServerId(serverId, fixture.ownerCredentials); }
+  return issue.snapshot.title;
 }
 
 type Begins = 'the Agent goes on by itself' | 'somebody types in its terminal';
@@ -1297,7 +1209,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
     fixture.cleanups.push(() => client.close());
     return client;
   };
-  const askFromHome = async (input: Readonly<{ token: string; key?: Uint8Array; taskTitle: string }>) =>
+  const askFromHome = async (input: Readonly<{ token: string; key?: Uint8Array; taskTitle: string; issueTitle: string }>) =>
     runWithServerHttpBaseUrl(home.baseUrl, async () => {
       const pending = await materializeNextPendingQueueV2Message({ socket, sessionId, token: input.token,
         deliveryStateOptIn: true, deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
@@ -1340,7 +1252,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
         actionRequestAttributionV1: attribution });
       const providerPrompt = providerPrompts.join('\n');
       expect(providerPrompt).toContain(input.taskTitle);
-      expect(providerPrompt).toContain(GITHUB_ISSUE_RESPONSE.title);
+      expect(providerPrompt).toContain(input.issueTitle);
       expect(providerPrompt).not.toContain('The lender’s separate Task');
       expect(await resolveAcceptedPendingQueueV2Delivery({ socket, sessionId, localId: row.localId,
         acceptedTurn: { kind: 'newTurn', turnId: 'asked' } })).toMatchObject({ didResolve: true });
@@ -1380,7 +1292,7 @@ async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awa
 }
 
 it("returns a plain guest's Task without the App and refuses a superseded return on the lent computer", async () => {
-  const fixture = await openGuestAttachmentHome();
+  const fixture = await openHome(undefined, false, false, true);
   const { home, serverId, features } = fixture;
   const guest = await addGuest(fixture, 'plain', 'view', 'restricted');
   expect(await inTx(tx => listMachineAccessGrantsInTx(tx, {
@@ -1416,9 +1328,8 @@ it("returns a plain guest's Task without the App and refuses a superseded return
 
   const session = await openSessionActions(fixture, guest);
   const agent = await runAgent(fixture, session, guest.accountId);
-  const sender = await openGuestAttachmentSender(fixture, guest, guest.credentials);
-  await sender.send(session.sessionId, task.id);
-  await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, taskTitle: task.title });
+  const issueTitle = await sendGuestTaskInput(fixture, guest, guest.credentials, session.sessionId, task.id);
+  await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, taskTitle: task.title, issueTitle });
   await agent.begin('the Agent goes on by itself');
   const taken = appliedTask(await agent.act(transition, {
     taskId, expectedVersion: task.version, state: 'started', claim: { kind: 'take' },
@@ -1444,10 +1355,10 @@ it("returns a plain guest's Task without the App and refuses a superseded return
     .toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
   expect(await readGuestTask()).toEqual(persistedHandover);
   expect(await readTask(home.accountId, home.daemonToken)).toEqual(lenderBefore);
-}, 180_000);
+});
 
 it("lets an encrypted guest use Mark as done after the worker’s return is refused", async () => {
-  const fixture = await openGuestAttachmentHome();
+  const fixture = await openHome(undefined, false, false, true);
   const { home, serverId, features } = fixture;
   const guest = await addGuest(fixture, 'e2ee', 'view', 'full');
   if (!guest.secret) throw new Error('Missing test guest key');
@@ -1472,9 +1383,8 @@ it("lets an encrypted guest use Mark as done after the worker’s return is refu
   expect(started).toMatchObject({ state: 'started', attemptBinding: { sessionId: session.sessionId } });
 
   const agent = await runAgent(fixture, session, guest.accountId);
-  const sender = await openGuestAttachmentSender(fixture, guest, credentials);
-  await sender.send(session.sessionId, task.id);
-  const writer = await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, key, taskTitle: task.title });
+  const issueTitle = await sendGuestTaskInput(fixture, guest, credentials, session.sessionId, task.id);
+  const writer = await agent.askFromHome({ token: session.bootstrap?.credentials.token ?? guest.credentials.token, key, taskTitle: task.title, issueTitle });
   await agent.begin('the Agent goes on by itself');
   const refused = await agent.act(INTERNAL_TASK_TRANSITION_ACTION_ID_V1, { taskId: task.id, expectedVersion: started.version,
     state: 'ready_for_review', claim: { kind: 'result', report: 'Verified the encrypted guest release' } });
@@ -1515,7 +1425,7 @@ it("lets an encrypted guest use Mark as done after the worker’s return is refu
   }));
   expect(completed).toMatchObject({ id: task.id, state: 'completed', done: true, version: started.version + 1 });
   expect(await readTask()).toMatchObject({ version: completed.version, content: { t: 'encrypted' } });
-}, 180_000);
+});
 
 /** A Session's own process settles a reply over its signed-in connection to Home. */
 const settleReplyAs = async (socket: Awaited<ReturnType<typeof runSession>>, sessionId: string,
