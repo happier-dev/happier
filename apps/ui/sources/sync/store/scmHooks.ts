@@ -214,9 +214,11 @@ const FILE_ROW_ENTRIES_PAGE_SIZE = 1;
  * "not loaded yet", not "no changes". A row a later refresh drops is asked for again; an absent
  * (unchanged) row is asked for once per change in the checkout's counts.
  */
-export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, path: string, active = true) {
+export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, path: string, active = true, machineReachable = true) {
     const presented = useLayoutPresentationActive();
-    const { snapshot: latest, list: snapshot, workspaceKey } = useWorkspaceScmList(scope, presented, FILE_ROW_ENTRIES_PAGE_SIZE);
+    const observesWorkspace = active && presented;
+    const acquiresRows = observesWorkspace && machineReachable;
+    const { snapshot: latest, list: snapshot, workspaceKey } = useWorkspaceScmList(scope, acquiresRows, FILE_ROW_ENTRIES_PAGE_SIZE);
     const entry = React.useMemo(() => snapshot?.entries.find(row => row.path === path) ?? null, [path, snapshot]);
     const complete = Boolean(snapshot && !snapshot.detail && snapshot.entriesPage?.nextCursor == null);
     const countsKey = snapshot ? JSON.stringify(snapshot.totals) : '';
@@ -224,18 +226,24 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
     const [answered, setAnswered] = React.useState<Readonly<{ key: string; absent: boolean }> | null>(null);
     const knownAbsent = requestKey !== null && answered?.key === requestKey && answered.absent;
     const needsRow = requestKey !== null && entry === null && !knownAbsent;
-    const scopeRef = React.useRef(scope);
-    scopeRef.current = scope;
+    const latestTarget = React.useRef({ scope, machineReachable });
+    latestTarget.current = { scope, machineReachable };
     React.useEffect(() => {
-        const current = scopeRef.current;
-        if (!workspaceKey || !presented || !active || !current) return;
-        const release = scmStatusSync.retainAutoRefresh({ scope: current, intervalMs: 0, refreshOnRetain: false });
+        const { scope: current, machineReachable: watchOnRetain } = latestTarget.current;
+        if (!workspaceKey || !observesWorkspace || !current) return;
+        // Hold recovery demand through a disconnect. A cold offline page cannot start a watch.
+        return scmStatusSync.retainAutoRefresh({
+            scope: current, intervalMs: 0, refreshOnRetain: false, watchOnRetain,
+        });
+    }, [observesWorkspace, workspaceKey]);
+    React.useEffect(() => {
+        const current = latestTarget.current.scope;
+        if (!workspaceKey || !acquiresRows || !current) return;
         void scmStatusSync.ensureWorkspaceFreshForMountAndAwait(current, { entriesPageSize: FILE_ROW_ENTRIES_PAGE_SIZE });
-        return release;
-    }, [active, presented, workspaceKey]);
+    }, [acquiresRows, workspaceKey]);
     React.useEffect(() => {
-        const current = scopeRef.current;
-        if (!needsRow || !presented || !requestKey || !current) return;
+        const current = latestTarget.current.scope;
+        if (!needsRow || !acquiresRows || !requestKey || !current) return;
         let live = true;
         void scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE, path).then(confirmed => {
             if (!live || !confirmed) return;
@@ -243,9 +251,9 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
             setAnswered({ key: requestKey, absent: !rows?.some(row => row.path === path) });
         });
         return () => { live = false; };
-    }, [needsRow, presented, requestKey, path]);
+    }, [needsRow, acquiresRows, requestKey, path]);
     const loadNextChangedPath = React.useCallback(async () => {
-        const current = scopeRef.current;
+        const current = latestTarget.current.scope;
         if (!current) return null;
         const read = () => getStorage().getState().getWorkspaceScmSnapshot(current);
         const initial = read();
@@ -266,7 +274,7 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
     }, []);
     // A summary can report a newer content revision while the list still supplies the file row.
     return { snapshot, fetchedAt: latest?.fetchedAt, entry, entryKnown: entry !== null || complete || knownAbsent,
-        loadNextChangedPath: active && presented && snapshot?.entriesPage?.nextCursor != null ? loadNextChangedPath : undefined };
+        loadNextChangedPath: acquiresRows && snapshot?.entriesPage?.nextCursor != null ? loadNextChangedPath : undefined };
 }
 
 /** Counts, branch and repository facts of a workspace (headers, Checkouts): no list demand. */

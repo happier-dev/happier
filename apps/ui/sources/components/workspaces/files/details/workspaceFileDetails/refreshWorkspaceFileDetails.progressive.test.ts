@@ -35,7 +35,7 @@ describe('file details independent acquisition', () => {
         const onDiffContent = vi.fn();
         const pending = refreshWorkspaceFileDetails({ ...input, onDiffContent });
         await vi.waitFor(() => expect(onDiffContent).toHaveBeenCalledWith(patch));
-        expect(workspaceFileDetailsActionBoundary.read).toHaveBeenCalled();
+        await vi.waitFor(() => expect(workspaceFileDetailsActionBoundary.read).toHaveBeenCalled());
         finishRead({ success: true, content: 'bmV3Cg==' });
         expect(await pending).toMatchObject({ status: 'ready', diffContent: patch, fileContent: { content: 'new\n' } });
     });

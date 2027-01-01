@@ -7,7 +7,6 @@ import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesVie
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -86,8 +85,8 @@ beforeEach(async () => {
         serverIdentityId: 'srv_edit_swap', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
         actionId: 'daemon.filesystem.readFile', execute: input => {
             readInputs.push(input);
-            return transfer.rpc({ targetId: 'm1',
-                method: getActionSpec('daemon.filesystem.readFile').bindings!.rpcMethod!, payload: input });
+            const request = { targetId: 'm1', method: RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, payload: input };
+            return workspaceRpc?.(request) ?? transfer.rpc(request);
         } });
     fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_edit_swap', machineCarrierOrigin: transfer.origin,
         // Private requester admission needs current Account provenance, not the legacy Home token default.
@@ -208,6 +207,124 @@ describe('File page View → Edit swap', () => {
             if (previousLayout === undefined) workspaceLayoutsState.remove(layoutKey);
             else workspaceLayoutsState.set(layoutKey, previousLayout);
             await act(async () => { window.history.replaceState(previousHistoryState, '', previousLocation); });
+        }
+    });
+
+    it.each(['unchanged', 'changed'] as const)('keeps a reopened draft editable offline and settles Save when the file is %s', async diskVersion => {
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
+        const { SessionDetailsPanel } = await import('@/components/sessions/panes/SessionDetailsPanel');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const { t } = await import('@/text');
+        const { createHash } = getVitestNodeBuiltin<typeof import('node:crypto')>('node:crypto');
+        const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+        const cleanTab = createWorkspaceFileDetailsTab('overview.md');
+        const draftTab = createWorkspaceFileDetailsTab(diskVersion === 'unchanged' ? 'notes.md' : 'notes.txt');
+        const original = 'Original notes\n';
+        const draft = 'My draft\n';
+        const newest = 'My draft with another line\n';
+        const scopeId = `session:offline-draft-${diskVersion}`;
+        let onDisk = original;
+        let online = true;
+        const offlineReads: string[] = [];
+        const writes: Array<{ expectedHash: string | null | undefined; text: string }> = [];
+        workspaceRpc = request => {
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.STAT_FILE) {
+                if (!online) {
+                    offlineReads.push(request.method);
+                    return { success: false, error: 'Machine unavailable' };
+                }
+                const { path } = request.payload as { path: string };
+                const text = path.endsWith(draftTab.resource.path) ? onDisk : 'Overview\n';
+                return request.method === RPC_METHODS.STAT_FILE
+                    ? { success: true, exists: true, kind: 'file', sizeBytes: Buffer.byteLength(text) }
+                    : { success: true, content: Buffer.from(text).toString('base64') };
+            }
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_WRITE_FILE) {
+                const { content, expectedHash } = request.payload as { content: string; expectedHash?: string | null };
+                const text = Buffer.from(content, 'base64').toString();
+                writes.push({ expectedHash, text });
+                if (expectedHash !== hash(onDisk)) return { success: false, error: 'File changed' };
+                onDisk = text;
+                return { success: true, hash: hash(text) };
+            }
+            return undefined;
+        };
+        const presence = async (active: boolean) => {
+            online = active;
+            const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+            await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' },
+                [{ ...machine, presenceProtocolVersion: 1, active, activeAt: Date.now() }]);
+        };
+        fixture.storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw', filesEditorAutoSave: false });
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Scene() {
+            pane = useAppPaneScope(scopeId);
+            const details = pane.scopeState?.details;
+            const tab = details?.tabs.find(item => item.key === details.activeTabKey);
+            return tab ? <SessionDetailsPanel sessionId={fixture.session.id} routeServerId={fixture.scope.serverId}
+                scopeId={scopeId} destinationTab={tab} /> : null;
+        }
+        const screen = await fixture.render(<ModalProvider><KeyboardShortcutProvider handlers={{}}><Scene /></KeyboardShortcutProvider></ModalProvider>);
+        try {
+            const header = () => screen.findByType(FilePageHeader).props;
+            const editor = () => screen.findByType(MonacoFallbackSurface).props;
+            await act(async () => { pane.openDetailsTab(cleanTab, { intent: 'pinned' }); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Overview'));
+            await act(async () => { pane.openDetailsTab(draftTab, { intent: 'pinned' }); });
+            await vi.waitFor(() => expect(header().edit?.kind).toBe('edit'));
+            await act(async () => { header().edit.onPress(); });
+            await vi.waitFor(() => expect(editor().value).toBe(original));
+            await act(async () => { editor().onChangeText(draft); });
+            await act(async () => { globalThis.dispatchEvent(new Event('pagehide')); });
+            expect(paneUiState.readOwn(scopeId)?.details.tabState[draftTab.key]).toMatchObject({
+                editorText: draft, editorOriginalHash: hash(original), isEditingFile: true,
+            });
+
+            await act(async () => { await presence(false); });
+            await vi.waitFor(() => expect(screen.findByTestId('file-editor-notice-offline')).toBeTruthy());
+            await act(async () => { pane.setActiveDetailsTab(cleanTab.key); });
+            expect(pane.scopeState?.details.activeTabKey).toBe(cleanTab.key);
+            expect(screen.findAllByType(MonacoFallbackSurface)).toHaveLength(0);
+            expect(screen.getTextContent()).not.toContain('Overview');
+            expect(screen.findHostByTestId('file-details-unreachable')
+                ?? screen.findHostByTestId('file-details-scope-unavailable')).toBeTruthy();
+            expect(screen.findAllByType(FilePageHeader).some(node => node.props.edit?.kind === 'edit')).toBe(false);
+            await act(async () => { pane.setActiveDetailsTab(draftTab.key); });
+            expect(pane.scopeState?.details.activeTabKey).toBe(draftTab.key);
+            await vi.waitFor(() => expect(screen.findAllByType(MonacoFallbackSurface).map(node => node.props.value)).toEqual([draft]));
+            expect(editor().editable).toBe(true);
+            expect(screen.findHostByTestId('file-details-editor-warming')).toBeNull();
+            expect(screen.findHostByTestId('file-details-unreachable')).toBeNull();
+            expect(header().edit?.kind).toBe('save');
+            await act(async () => { header().edit.onPress(); });
+            await vi.waitFor(() => expect(header().editor?.status).toBe('saving'));
+            expect(screen.findAllByType(SurfaceFreshnessLine)
+                .filter(node => node.props.testID === 'file-editor-notice-offline')).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(t('files.editing.offlineSaving'));
+            expect(writes).toEqual([]);
+            await act(async () => { editor().onChangeText(newest); });
+
+            expect(offlineReads).toEqual([]);
+            if (diskVersion === 'changed') onDisk = 'Changes on disk\n';
+            await act(async () => { await presence(true); });
+            if (diskVersion === 'changed') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('file-editor-conflict-use-theirs')).toBeTruthy());
+                expect(writes).toEqual([]);
+                expect(editor().value).toBe(newest);
+            } else {
+                await vi.waitFor(() => expect(header().editor?.status).toBe('clean'));
+                expect(writes).toEqual([{ expectedHash: hash(original), text: newest }]);
+                expect(onDisk).toBe(newest);
+            }
+        } finally {
+            await screen.unmount();
+            paneUiState.remove(scopeId);
         }
     });
 

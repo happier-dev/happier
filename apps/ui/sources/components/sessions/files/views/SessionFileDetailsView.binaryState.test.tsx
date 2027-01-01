@@ -78,6 +78,30 @@ describe('SessionFileDetailsView (binary)', () => {
         expect(fixture.requests).toEqual([]);
     });
 
+    it('waits for the computer before reading a cold Project file', async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { installTransferProjection } = await import('../sessionFileTransferTestkit');
+        const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const offline = { ...machine, active: false };
+        const address = { serverId: fixture.scope.serverId, accountId };
+        installTransferProjection({ ...address, session: fixture.session, machine: offline });
+        await publishMachineInventoryForTest(address, [offline]);
+        const screen = await fixture.render(<WorkspaceFileDetailsView scopeId="project:offline-file"
+            scope={fixture.scope} targetKind="project" filePath={filePath} sessionIdForAugmentation={null} initialView={{ view: 'view' }} />);
+        try {
+            expect(screen.findByTestId('file-details-unreachable')).not.toBeNull();
+            expect(fixture.requests).toEqual([]);
+
+            await act(async () => { await publishMachineInventoryForTest(address, [{ ...machine, active: true, activeAt: Date.now() }]); });
+            await vi.waitFor(() => expect(fixture.requests).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'statFile' })])));
+            await vi.waitFor(() => expect(screen.findAllByType(FileViewerBody)).toHaveLength(1));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['its computer counts as offline', 'its own details are read again'])('keeps the drawn file while for a moment %s', async (gap) => {
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { FileViewerBody } = await import('@/components/workspaces/files/file/FileViewerBody');

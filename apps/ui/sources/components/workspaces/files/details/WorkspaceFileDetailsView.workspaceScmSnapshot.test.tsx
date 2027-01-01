@@ -613,8 +613,9 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         const { useWorkspaceScmSnapshot } = await import('@/sync/store/scmHooks');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        let activityAt = machine.activeAt;
         const publishMachine = async (active: boolean) => {
-            const row = { ...machine, active, daemonStateVersion: active ? 2 : 1,
+            const row = { ...machine, active, activeAt: ++activityAt, daemonStateVersion: active ? 2 : 1,
                 daemonState: active ? { status: 'running' as const, runtimeId: 'replacement-daemon' } : null };
             await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [row]);
         };

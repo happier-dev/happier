@@ -746,15 +746,17 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
 
 type WorkspaceFileDetailsPersistedDraft = WorkspaceFileEditorDraft;
 
+function FileDetailsUnavailableState({ testID }: Readonly<{ testID: string }>) {
+    return <SurfaceStateCard
+        testID={testID}
+        kind="unavailable"
+        title={t('common.unavailable')}
+        reason={t('errors.daemonUnavailableBody')}
+    />;
+}
+
 export function WorkspaceFileDetailsView(props: WorkspaceFileDetailsViewProps) {
-    if (!props.scope) {
-        return <SurfaceStateCard
-            testID="file-details-scope-unavailable"
-            kind="unavailable"
-            title={t('common.unavailable')}
-            reason={t('errors.daemonUnavailableBody')}
-        />;
-    }
+    if (!props.scope) return <FileDetailsUnavailableState testID="file-details-scope-unavailable" />;
     const scope = props.scope;
     return props.review ? <ReviewFileComments serverId={scope.serverId} review={props.review}>
         {binding => <WorkspaceFileDetailsPage {...props} scope={scope} reviewCommentsBinding={binding} />}
@@ -799,6 +801,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const embedded = props.embeddedActive !== undefined;
     const isActive = props.embeddedActive ?? props.openableContentViewer?.details.active
         ?? (presentation === 'screen' || (paneFacts?.detailsOpen === true && paneFacts.activeTabKey === tabKey));
+    const machineReachable = !checkoutReachability.unreachable;
+    const canAcquireFile = isActive && machineReachable;
     // Edit takes over the reader's open Find: the query, its options and the current match travel to the
     // editor's own Find once, as a launch seed, the same input a Find launch into Edit gives it.
     const editorSelectedRef = React.useRef(false);
@@ -860,7 +864,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
 
     // This file's own change row and the checkout's facts; never the whole changed-file list (QA-BREADTH B3).
     const { snapshot: scmSnapshot, fetchedAt: scmFetchedAt, entry: fileEntry, entryKnown: fileEntryKnown, loadNextChangedPath } =
-        useWorkspaceScmFileSnapshot(scope, filePath, isActive && !evidenceOnly);
+        useWorkspaceScmFileSnapshot(scope, filePath, isActive && !evidenceOnly, machineReachable);
     const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
     const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
     const inFlightScmOperation = useWorkspaceScmInFlightOperation(scope);
@@ -1008,7 +1012,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         includeDiff: (displayMode === 'diff' && (scmSnapshot == null || fileEntry != null)) || (diffWhileEditing && fileEntry != null),
         includeFile: displayMode !== 'diff',
         snapshotSignature,
-        isActive: isActive && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
+        isActive: canAcquireFile && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
         refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmFetchedAt ?? 'none'}`,
     });
     const canLoadEditableText = builtinViewer !== 'text' && fileEntry?.stats.isBinary !== true
@@ -1240,7 +1244,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         enteringEdit: props.initialView?.view === 'edit', editor: readyEditorHandle });
     React.useEffect(() => { if (!rawEditorMounted) setReadyEditorHandle(null); }, [rawEditorMounted]);
     // Markdown keeps its own mount: its Rich surface never reports a code-engine ready, so it is never held unseen.
-    const codeEditorWarming = rawEditorMounted && fileViewer.kind !== 'markdown' && readyEditorHandle === null;
+    // A restored draft can paint and accept edits through the editor's fallback while its engine starts.
+    const codeEditorWarming = rawEditorMounted && !persistedDraft && fileViewer.kind !== 'markdown' && readyEditorHandle === null;
     // Raw Markdown shares the code editor's ready handle; switching to Rich replaces that engine, so the page lets go of it
     // (and its language binding) until Raw reports ready again. The handle is only ever the raw engine's, and the field
     // reports the same engine again while it re-publishes, so only a handle the editor ref no longer holds is dropped.
@@ -1520,7 +1525,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // ── The page's chrome: one header, one `⋯` list, one share owner (P3 §3.2, §3.3) ──
     const phonePage = surfaceSize === 'phone';
     const safeAreaInsets = useSafeAreaInsets();
-    const machineReachable = !checkoutReachability.unreachable;
     const unavailableReason = describeCheckoutUnreachable(checkoutReachability);
     const heldText = fileContent && !fileContent.isBinary && !fileContent.partial ? fileContent.content : null;
     const cachedContent = React.useMemo(() => {
@@ -1543,7 +1547,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         readOnly: evidenceOnly,
         liveEntry: fileEntry,
         contentHash: fileContent?.contentHash ?? null,
-        active: isActive && (displayMode === 'diff' || Boolean(fileEntry)),
+        active: canAcquireFile && (displayMode === 'diff' || Boolean(fileEntry)),
         agentName: editorAttribution.agentName,
         hasUnsavedEdits: () => editorDirty,
         onReplacedUnsavedEdits: cancelEditingFile,
@@ -1679,7 +1683,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     };
     const menuActions = useRetainedMenuActions(buildFilePageMenuActions(menuContext, phonePage ? 'phone' : 'page',
         { details: fileDetails, wrapChecked: effectiveWrapLines, downloadBusy: share.busy }));
-    const loadingEditorText = readForEdit && isLoading && (!fileContent || Boolean(fileContent.partial));
+    // The selected editor already owns a document, including a restored draft whose base is still loading.
+    const loadingEditorText = readForEdit && !isEditorSelected && isLoading && (!fileContent || Boolean(fileContent.partial));
     const filePageEditEnabled = editorSurfaceEnabled && !loadingEditorText && !isBinaryContent && headerModel.editUnavailableReason === null;
     // Only a mounted key row carries Save: both editor bodies (code and Markdown) mount it in Edit (B1-PE-03).
     const keyRowCarriesSave = editorAccessory !== null && displayMode === 'file' && isEditorSelected;
@@ -1742,19 +1747,13 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     // Captured Changes owns its loading/error states; current working-tree reads serve other views.
     const showingCapturedChanges = displayMode === 'diff' && !changesReview.live;
     const fatalError = !showingCapturedChanges && Boolean(error) && !previewTooLarge && !diffContent && !fileContent && !tooLarge;
-    // A file its computer couldn't give opens by itself once that computer answers again.
-    const waitsForMachine = React.useRef(false);
-    React.useEffect(() => {
-        if (checkoutReachability.unreachable) {
-            waitsForMachine.current = fatalError;
-        } else if (waitsForMachine.current) {
-            waitsForMachine.current = false;
-            onRefresh();
-        }
-    }, [checkoutReachability.unreachable, fatalError, onRefresh]);
+    const waitingForMachine = !machineReachable && !isEditingFile && !tooLarge && !previewTooLarge
+        && (showingCapturedChanges ? !changesReview.comparison : !fileContent && (displayMode !== 'diff' || !diffContent));
     const machineAwayState = fileViewer.labelKey === 'files.kind.office'
         ? <OfficeComputerAwayState reachability={checkoutReachability} />
-        : <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />;
+        : props.targetKind === 'session'
+            ? <FileDetailsUnavailableState testID="file-details-unreachable" />
+            : <CheckoutUnreachableState reachability={checkoutReachability} testID="file-details-unreachable" />;
 
     // One preview identity for the body and the Media stage it opens (P2 §3.3): the stage reuses these bytes.
     // SVG is held text on this page. Its stage consumes those same bytes through the preview owner,
@@ -2066,7 +2065,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     ...(constrainWidth ? { maxWidth: layout.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
                 }}
             >
-                {isActive && props.openableContentViewer && openableContentViewerEligible ? (
+                {canAcquireFile && props.openableContentViewer && openableContentViewerEligible ? (
                     <WorkspaceFileOpenableContentViewerControls
                         renderHeader={renderHeader}
                         sessionId={sessionId} workspaceRefId={props.workspaceRefId}
@@ -2101,9 +2100,8 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     ...(constrainWidth ? { maxWidth: layout.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
                 }}
             >
-                {fatalError && !isEditingFile ? (
-                    checkoutReachability.unreachable ? machineAwayState
-                        : <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
+                {waitingForMachine ? machineAwayState : fatalError && !isEditingFile ? (
+                    <FileErrorState filePath={filePath} error={error} onRetry={onRefresh} />
                 ) : tooLarge && !fileContent && !isEditingFile && !bodyLoading && displayMode !== 'diff' ? (
                     <FileTooLargeState
                         sizeBytes={tooLarge.sizeBytes}
@@ -2116,14 +2114,12 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     // Over the budget and not readable as text: the whole file goes through Download.
                     <FileTooLargeState sizeBytes={null} onDownload={share.download} />
                 ) : bodyLoading ? (
-                    // Nothing of this file is held yet and its machine isn't answering: say what it waits for.
-                    checkoutReachability.unreachable ? machineAwayState
-                        : textKind && displayMode !== 'markdown' ? (
-                            <View style={{ flex: 1 }}>
-                                <FileReadingLine machineName={checkoutReachability.machineName} />
-                                <FileCodeSkeleton active={isActive} />
-                            </View>
-                        ) : <FileLoadingState filePath={filePath} />
+                    textKind && displayMode !== 'markdown' ? (
+                        <View style={{ flex: 1 }}>
+                            <FileReadingLine machineName={checkoutReachability.machineName} />
+                            <FileCodeSkeleton active={isActive} />
+                        </View>
+                    ) : <FileLoadingState filePath={filePath} />
                 ) : displayMode === 'file' && isEditorSelected ? (
                     <>
                     {codeEditorWarming ? readBody : null}
